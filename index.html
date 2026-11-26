@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.22-session-links-media-controls-background-audio" />
+  <meta name="tabi-build" content="v2.23-stable-playback" />
   <style>
 :root{
   --bg:#08070e;
@@ -5820,6 +5820,24 @@ function setQueue(source, startId){
 let playbackLoadToken = 0;
 let intendedToPlay = false;
 let nextTrackPreloader = null;
+let pendingPlayToken = null;
+let playRetryTimer = null;
+let sourceErrorRetries = 0;
+function cancelPlayRetry(){
+  clearTimeout(playRetryTimer);
+  playRetryTimer = null;
+}
+function resumePlayback(){
+  if(audio.error && currentTrack()){ loadTrack(currentTrack(),true); return; }
+  intendedToPlay=true; safePlay();
+}
+function pausePlayback(){
+  intendedToPlay = false;
+  cancelPlayRetry();
+  ++playbackLoadToken;
+  pendingPlayToken = null;
+  audio.pause();
+}
 function upcomingTrackForPreload(){
   if(!queue.length || currentIndex < 0) return null;
   if(shuffleOn && shuffleOrder.length){
@@ -5833,6 +5851,7 @@ function upcomingTrackForPreload(){
   return repeatMode === 1 ? queue[0] || null : null;
 }
 function preloadUpcomingTrack(){
+  if(shouldUseNativeMobileAudio()) return;
   const upcoming = upcomingTrackForPreload();
   if(!upcoming?.audio) return;
   try{
@@ -5843,30 +5862,39 @@ function preloadUpcomingTrack(){
   }catch(e){}
 }
 function safePlay(token=playbackLoadToken, retry=0){
-  if(token !== playbackLoadToken || !intendedToPlay) return;
+  if(token !== playbackLoadToken || !intendedToPlay || pendingPlayToken === token || playRetryTimer !== null) return;
+  if(!audio.paused && !audio.ended) return;
+  if(audio.error){ return; }
   if(audioContext?.state === 'suspended') audioContext.resume().catch(()=>{});
+  pendingPlayToken = token;
   let attempt;
   try{ attempt = audio.play(); }catch(e){ attempt = Promise.reject(e); }
-  if(attempt && typeof attempt.catch==='function') attempt.catch(()=>{
-    if(token !== playbackLoadToken || !intendedToPlay || retry >= 4) return;
-    const delays=[180,450,900,1800,3200];
-    setTimeout(()=>safePlay(token,retry+1),delays[Math.min(retry,delays.length-1)]);
+  Promise.resolve(attempt).then(()=>{
+    if(pendingPlayToken === token) pendingPlayToken = null;
+  }, err=>{
+    if(pendingPlayToken === token) pendingPlayToken = null;
+    if(token !== playbackLoadToken || !intendedToPlay || retry >= 3 || err?.name === 'NotAllowedError' || audio.error) return;
+    const delays=[250,750,1500];
+    playRetryTimer=setTimeout(()=>{ playRetryTimer=null; safePlay(token,retry+1); },delays[retry]);
   });
 }
 function loadTrack(track, autoplay=false){
   if (!track) return;
+  cancelPlayRetry();
   const token = ++playbackLoadToken;
+  pendingPlayToken = null;
+  sourceErrorRetries = 0;
   tabiResetListenClock();
   intendedToPlay = !!autoplay;
-  audio.src = track.audio;
   audio.preload = 'auto';
-  audio.load();
+  audio.src = track.audio;
+  // Assigning src initiates resource selection; play immediately on the same media element.
+  if (autoplay) safePlay(token);
   playerTitle.textContent = track.title; playerArtist.textContent = track.artist; playerCover.src = track.cover;
   updateMediaSessionMetadata(track);
-  if (heroNow) heroNow.textContent = `Now playing: ${track.title}`; document.title = `${track.title} · Tabi Unplugged`; renderTracks();
+  if (heroNow) heroNow.textContent = `Now playing: ${track.title}`; document.title = `${track.title} · Tabi Unplugged`; if(!document.hidden) renderTracks();
   if (songPageActive){ renderSongPage(track); updateSongHash(track.id, false); }
   preloadUpcomingTrack();
-  if (autoplay) safePlay(token);
 }
 function playTrackById(id, autoplay=true){ const source = displayTracks.some(t=>t.id===id) ? displayTracks : tracks; setQueue(source, id); loadTrack(currentTrack(), autoplay); }
 function nextTrack(manual=false){
@@ -5977,8 +6005,8 @@ function syncMediaSessionPosition(){
 function wireMediaSessionControls(){
   if(!('mediaSession' in navigator) || !navigator.mediaSession.setActionHandler) return;
   const set=(action,handler)=>{ try{ navigator.mediaSession.setActionHandler(action,handler); }catch(e){} };
-  set('play',()=>{ intendedToPlay=true; safePlay(); });
-  set('pause',()=>{ intendedToPlay=false; audio.pause(); });
+  set('play',resumePlayback);
+  set('pause',pausePlayback);
   set('nexttrack',()=>nextTrack(true));
   set('previoustrack',()=>prevTrack());
   set('seekbackward',details=>{ audio.currentTime=Math.max(0,audio.currentTime-(details.seekOffset||10)); });
@@ -5990,13 +6018,14 @@ wireMediaSessionControls();
 audio.addEventListener('play',()=>{
   playBtn.textContent='❚❚';
   try{ if('mediaSession' in navigator) navigator.mediaSession.playbackState='playing'; }catch(e){}
-  renderTracks();
+  if(!document.hidden) renderTracks();
 });
 audio.addEventListener('playing',()=>{ tabiStartListenClock(); });
-audio.addEventListener('pause',()=>{ tabiStopListenClock(); playBtn.textContent='▶'; try{ if('mediaSession' in navigator) navigator.mediaSession.playbackState='paused'; }catch(e){} renderTracks(); });
+audio.addEventListener('pause',()=>{ tabiStopListenClock(); playBtn.textContent='▶'; try{ if('mediaSession' in navigator) navigator.mediaSession.playbackState='paused'; }catch(e){} if(!document.hidden) renderTracks(); });
 audio.addEventListener('timeupdate',()=>{ progress.value = audio.duration ? (audio.currentTime/audio.duration)*100 : 0; currentTimeEl.textContent = fmt(audio.currentTime); syncMediaSessionPosition(); });
 audio.addEventListener('loadedmetadata',()=> durationEl.textContent = fmt(audio.duration));
 audio.addEventListener('ended',()=>{
+  if(!audio.ended || !intendedToPlay) return;
   tabiStopListenClock();
   const track=currentTrack();
   const duration=Number(audio.duration)||0;
@@ -6015,17 +6044,33 @@ audio.addEventListener('ended',()=>{
 // still intends to play, retry the current source as soon as it is ready again.
 audio.addEventListener('canplay',()=>{ if(intendedToPlay && audio.paused && !audio.ended) safePlay(); });
 audio.addEventListener('error',()=>{
-  if(!intendedToPlay || !currentTrack()) return;
-  const failedToken=playbackLoadToken;
-  setTimeout(()=>{ if(intendedToPlay && failedToken===playbackLoadToken) nextTrack(false); },700);
+  if(!intendedToPlay || !currentTrack() || !audio.error) return;
+  cancelPlayRetry();
+  if(sourceErrorRetries >= 1){ pausePlayback(); return; }
+  sourceErrorRetries++;
+  const failedToken=++playbackLoadToken;
+  pendingPlayToken=null;
+  playRetryTimer=setTimeout(()=>{
+    playRetryTimer=null;
+    if(!intendedToPlay || failedToken!==playbackLoadToken) return;
+    const position=Number(audio.currentTime)||0;
+    audio.load();
+    if(position>0) audio.addEventListener('loadedmetadata',()=>{
+      if(failedToken===playbackLoadToken) audio.currentTime=Math.min(position,audio.duration||position);
+    },{once:true});
+    safePlay(failedToken);
+  },500);
 });
 document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden && intendedToPlay && currentTrack() && audio.paused && !audio.ended) safePlay();
+  if(!document.hidden){
+    if(intendedToPlay && currentTrack() && audio.paused && !audio.ended) safePlay();
+    renderTracks();
+  }
 });
 window.addEventListener('pageshow',()=>{
   if(intendedToPlay && currentTrack() && audio.paused && !audio.ended) setTimeout(()=>safePlay(),120);
 });
-playBtn.addEventListener('click',()=>{ if (!currentTrack()){ playAll(false); return; } if (audio.paused){ intendedToPlay=true; safePlay(); } else { intendedToPlay=false; audio.pause(); } });
+playBtn.addEventListener('click',()=>{ if (!currentTrack()){ playAll(false); return; } if (audio.paused){ resumePlayback(); } else { pausePlayback(); } });
 nextBtn.addEventListener('click',()=>nextTrack(true)); prevBtn.addEventListener('click',prevTrack);
 shuffleBtn.addEventListener('click',()=>{ shuffleOn=!shuffleOn; if(shuffleOn && queue.length) buildShuffleOrder(currentIndex); else {shuffleOrder=[];shufflePosition=-1;} syncPlaybackModeButtons(); });
 repeatOneBtn.addEventListener('click',()=>setRepeatMode(2));
@@ -6106,7 +6151,7 @@ const songVolume=document.getElementById('songVolume');
 const songCurrentTime=document.getElementById('songCurrentTime');
 const songDuration=document.getElementById('songDuration');
 songPageBack?.addEventListener('click',closeSongPage);
-songPlayBtn?.addEventListener('click',()=>{ if(!currentTrack()){playAll(false);return;} if(audio.paused){ intendedToPlay=true; safePlay(); } else { intendedToPlay=false; audio.pause(); } });
+songPlayBtn?.addEventListener('click',()=>{ if(!currentTrack()){playAll(false);return;} if(audio.paused){ resumePlayback(); } else { pausePlayback(); } });
 songPrevBtn?.addEventListener('click',prevTrack);
 songNextBtn?.addEventListener('click',()=>nextTrack(true));
 songShuffleBtn?.addEventListener('click',()=>{shuffleOn=!shuffleOn;if(shuffleOn && queue.length) buildShuffleOrder(currentIndex); else {shuffleOrder=[];shufflePosition=-1;} syncPlaybackModeButtons();});
