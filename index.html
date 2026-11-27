@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.24-listener-accounts" />
+  <meta name="tabi-build" content="v2.25-mobile-navigation" />
   <style>
 :root{
   --bg:#08070e;
@@ -8131,5 +8131,13 @@ client.auth.onAuthStateChange((event,session)=>{setTimeout(()=>{if(event==='PASS
 window.addEventListener('focus',async()=>{if(ready){await sync();await pull();}});window.addEventListener('online',async()=>{await sync();await pull();});
 })();
 </script>
+<style id="v225-compact-mobile-nav">
+@media(max-width:900px){
+html .topbar.service-nav .main-nav,html.tu-phone .topbar.service-nav .main-nav{display:flex!important;flex-wrap:nowrap!important;align-items:center!important;justify-content:space-between!important;gap:4px!important;width:100%!important;margin:0!important;padding:0!important;overflow:visible!important}
+html .topbar.service-nav .main-nav > a,html.tu-phone .topbar.service-nav .main-nav > a,html .topbar.service-nav .main-nav > button,html.tu-phone .topbar.service-nav .main-nav > button{flex:0 1 auto!important;width:auto!important;min-width:0!important;white-space:nowrap!important;font-size:clamp(10px,3vw,13px)!important;line-height:1.1!important;padding:10px 3px!important;margin:0!important;min-height:36px!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;letter-spacing:0!important}
+html .topbar.service-nav .main-nav > #tuAccountButton,html.tu-phone .topbar.service-nav .main-nav > #tuAccountButton{border:1px solid rgba(243,197,91,.55)!important;background:linear-gradient(135deg,#302413,#151018)!important;color:#ffe5a0!important;border-radius:999px!important;padding:8px 7px!important;font-size:clamp(10px,2.8vw,12px)!important;min-height:32px!important}
+html .topbar.service-nav .main-nav > a.active{color:#ffe5a0!important}
+}
+</style>
 </body>
 </html>
