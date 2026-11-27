@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.30-account-prompt-once" />
+  <meta name="tabi-build" content="v2.33-clean-browsing-cards" />
   <style>
 :root{
   --bg:#08070e;
@@ -5218,7 +5218,6 @@ function trackCard(track, context='library'){
       ${context === 'playlist'
         ? '<button class="mini-btn remove-track-btn">Remove</button>'
         : '<button class="mini-btn add-playlist-btn">＋ Add to Playlist</button>'}
-      <button class="mini-btn card-share-btn" type="button" aria-label="Share ${escapeHtml(track.title)}">Share</button>
     </div>`;
   card.querySelector('.card-play').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -5228,8 +5227,6 @@ function trackCard(track, context='library'){
   if (addPlaylistBtn) addPlaylistBtn.addEventListener('click', (e) => { e.stopPropagation(); openAddToPlaylist(track.id); });
   const remove = card.querySelector('.remove-track-btn');
   if (remove) remove.addEventListener('click', (e) => { e.stopPropagation(); removeFromSelectedPlaylist(track.id); });
-  const shareBtn = card.querySelector('.card-share-btn');
-  if (shareBtn) shareBtn.addEventListener('click', (e) => { e.stopPropagation(); openSharePanel({type:'track', id:track.id}); });
 
   card.addEventListener('click', (e) => {
     if (e.target.closest('button')) return;
@@ -5246,6 +5243,12 @@ function renderTracks(){
 }
 
 function renderPlaylists(){
+  const left = playlistGrid.scrollLeft;
+  const top = window.scrollY;
+  try { renderPlaylistsContent(); }
+  finally { playlistGrid.scrollLeft = left; window.scrollTo({top,behavior:'instant'}); }
+}
+function renderPlaylistsContent(){
   playlistGrid.innerHTML = '';
   playlistCount.textContent = playlists.length;
   if (!playlists.length){
@@ -5260,10 +5263,9 @@ function renderPlaylists(){
     card.tabIndex = 0;
     card.setAttribute('role','button');
     card.setAttribute('aria-label',`Open ${pl.name}`);
-    card.innerHTML = `<div class="playlist-cover">${playlistCoverMarkup(pl, true)}<span>${plTracks.length}</span></div><strong>${escapeHtml(pl.name)}</strong><small>${plTracks.length} ${plTracks.length===1?'song':'songs'}</small><div class="playlist-card-actions"><button class="mini-btn playlist-share-btn" type="button" aria-label="Share ${escapeHtml(pl.name)}">Share</button></div>`;
+    card.innerHTML = `<div class="playlist-cover">${playlistCoverMarkup(pl, true)}<span>${plTracks.length}</span></div><strong>${escapeHtml(pl.name)}</strong><small>${plTracks.length} ${plTracks.length===1?'song':'songs'}</small>`;
     card.addEventListener('click', (e) => { if(e.target.closest('button')) return; openPlaylist(pl.id); });
     card.addEventListener('keydown', (e) => { if((e.key==='Enter'||e.key===' ') && !e.target.closest('button')){ e.preventDefault(); openPlaylist(pl.id); } });
-    card.querySelector('.playlist-share-btn')?.addEventListener('click', (e) => { e.stopPropagation(); openSharePanel({type:'playlist', id:pl.id}); });
     playlistGrid.appendChild(card);
   });
 }
@@ -5290,6 +5292,13 @@ function closePlaylistView(pushHistory=true){
   }
 }
 function renderPlaylistView(){
+  if (!getPlaylist(selectedPlaylistId)) return closePlaylistView();
+  const top = window.scrollY;
+  const left = playlistTrackGrid.scrollLeft;
+  try { renderPlaylistViewContent(); }
+  finally { playlistTrackGrid.scrollLeft = left; window.scrollTo({top,behavior:'instant'}); }
+}
+function renderPlaylistViewContent(){
   const pl = getPlaylist(selectedPlaylistId); if (!pl) return closePlaylistView();
   const allPlaylistTracks = tracksForPlaylist(pl);
   const scopedSearch = document.getElementById('playlistScopedSearch');
@@ -5679,8 +5688,10 @@ function addTrackToPlaylist(playlistId, trackId){
     renderPlaylists();
   }
 
-  // After the user chooses the playlist, take them directly into it.
-  landInPlaylist(playlistId);
+  // Keep the current position when editing the playlist already on screen.
+  if(selectedPlaylistId===playlistId && !songPageActive && !playlistView.classList.contains('hidden')){
+    playlistModal.classList.add('hidden'); pendingTrackId=null; renderPlaylistView();
+  }else landInPlaylist(playlistId);
 }
 function removeFromSelectedPlaylist(trackId){
   const pl = getPlaylist(selectedPlaylistId); if (!pl) return;
@@ -5694,7 +5705,10 @@ function renameSelectedPlaylist(){
 function deleteSelectedPlaylist(){
   const pl=getPlaylist(selectedPlaylistId); if(!pl) return;
   if(!confirm(`Delete “${pl.name}”?`)) return;
-  playlists=playlists.filter(p=>p.id!==pl.id); savePlaylists(); renderPlaylists(); closePlaylistView();
+  playlists=playlists.filter(p=>p.id!==pl.id); savePlaylists(); renderPlaylists(); closePlaylistView(false);
+  try { history.replaceState({tabiView:'home'},'',location.pathname+location.search+'#playlists'); }catch(e){}
+  document.getElementById('playlists')?.scrollIntoView({behavior:'instant',block:'start'});
+  document.querySelectorAll('.main-nav a[href^="#"]').forEach(item=>item.classList.toggle('active',item.getAttribute('href')==='#playlists'));
 }
 
 function openPlaylistSongModal(){
@@ -5708,6 +5722,11 @@ function openPlaylistSongModal(){
 }
 function closePlaylistSongModal(){ playlistSongModal.classList.add('hidden'); }
 function renderPlaylistSongPicker(){
+  const top = playlistSongPicker.scrollTop;
+  try { renderPlaylistSongPickerContent(); }
+  finally { playlistSongPicker.scrollTop = top; }
+}
+function renderPlaylistSongPickerContent(){
   const pl = getPlaylist(selectedPlaylistId); if (!pl) return;
   const q = playlistSongSearch.value.trim().toLowerCase();
   const list = tracks.filter(t => t.title.toLowerCase().includes(q));
@@ -7611,10 +7630,8 @@ function renderPublicSessions(){
         <h3>${escTU(session.title)}</h3>
         <p>${escTU(session.description || 'A curated Tabi Unplugged collection.')}</p>
         <div class="public-session-meta">${(session.trackIds||[]).length} song${(session.trackIds||[]).length === 1 ? '' : 's'}</div>
-        <div class="session-share-row"><button class="mini-btn session-share-btn" type="button" aria-label="Share ${escTU(session.title)}">Share</button></div>
       </div>`;
     card.addEventListener('click', () => openPublicSession(session.id));
-    card.querySelector('.session-share-btn')?.addEventListener('click', (e) => { e.stopPropagation(); openSharePanel({type:'session',id:session.id}); });
     grid.appendChild(card);
   });
 }
@@ -7781,13 +7798,11 @@ function renderHomeSessions(){
       </div>
       <h3>${escTU(s.title)}</h3>
       <small>${(s.trackIds||[]).length} song${(s.trackIds||[]).length===1?'':'s'}</small>
-      <div class="session-share-row"><button class="mini-btn session-share-btn" type="button" aria-label="Share ${escTU(s.title)}">Share</button></div>
     </article>
   `).join('');
 
   grid.querySelectorAll('[data-session-id]').forEach(card => {
     card.addEventListener('click', () => openPublicSession(card.dataset.sessionId));
-    card.querySelector('.session-share-btn')?.addEventListener('click', (e) => { e.stopPropagation(); openSharePanel({type:'session',id:card.dataset.sessionId}); });
   });
 }
 
@@ -8124,7 +8139,7 @@ function collect(){const now=mapOf(playlists);for(const [id,val] of now)if(basel
 const originalSave=savePlaylists;
 savePlaylists=function(){if(!user){originalSave();return;}try{collect();say('Saving playlists…');sync();}catch(e){say('Local backup failed. Keep this page open and retry sync.');}};
 async function sync(){if(!user||!ready||busy)return;busy=true;const owner=user.id;try{while(pending.size){const [id,value]=pending.entries().next().value;const q=value?client.from('listener_playlists').upsert({user_id:owner,playlist_id:id,data:value,updated_at:new Date().toISOString()}):client.from('listener_playlists').delete().eq('user_id',owner).eq('playlist_id',id);const {error}=await q;if(error)throw error;if(pending.get(id)===value){pending.delete(id);stash();}}say('Playlists synced');}catch(e){say('Sync failed. Your pending edits are kept on this device. Retry sync.');}finally{busy=false;}}
-async function pull(){if(!user||busy||pending.size)return;busy=true;const owner=user.id;try{const {data,error}=await client.from('listener_playlists').select('playlist_id,data').eq('user_id',owner);if(error)throw error;if(user?.id!==owner||pending.size)return;playlists=data.map(r=>safe({...r.data,id:r.playlist_id})).sort((a,b)=>b.createdAt-a.createdAt);baseline=mapOf(playlists);repaint();say('Playlists synced');}catch(e){say('Could not load account playlists. Retry sync.');}finally{busy=false;}}
+async function pull(){if(!user||busy||pending.size)return;busy=true;const owner=user.id;try{const {data,error}=await client.from('listener_playlists').select('playlist_id,data').eq('user_id',owner);if(error)throw error;if(user?.id!==owner||pending.size)return;const next=data.map(r=>safe({...r.data,id:r.playlist_id})).sort((a,b)=>b.createdAt-a.createdAt);const changed=JSON.stringify(next)!==JSON.stringify(playlists);if(changed){playlists=next;baseline=mapOf(playlists);repaint();}say('Playlists synced');}catch(e){say('Could not load account playlists. Retry sync.');}finally{busy=false;}}
 async function enter(u){if(!u||user?.id===u.id)return;user=u;verifyingEmail='';ready=false;controls();$('tuMemberFields').hidden=true;say('Loading account playlists…');try{const {data,error}=await client.from('listener_playlists').select('playlist_id,data').eq('user_id',u.id);if(error)throw error;playlists=data.map(r=>safe({...r.data,id:r.playlist_id})).sort((a,b)=>b.createdAt-a.createdAt);pending=new Map(JSON.parse(localStorage.getItem('tu.playlist.pending.'+u.id)||'[]'));for(const [id,p] of pending){playlists=playlists.filter(x=>x.id!==id);if(p)playlists.push(safe(p));}baseline=mapOf(playlists);ready=true;repaint();controls();$('tuAccountTitle').textContent='My Account';const offer=offerDeviceImport(u.id);modal.classList.toggle('hidden',!offer);await sync();if(offer)say('This device has existing playlists. Import them to keep both your device and account playlists, or close this window to continue.');}catch(e){user=null;ready=false;pending.clear();await client.auth.signOut();playlists=guest();repaint();controls();say('Account playlists could not load. Your device playlists are unchanged. '+(e.message||''));}}
 button.onclick=()=>{controls();modal.classList.remove('hidden');};$('tuAccountClose').onclick=()=>{if(user&&!ready)return;modal.classList.add('hidden');};
 async function action(fn){if(!client){say('Account service unavailable. Refresh and retry.');return;}try{say('Working…');const {data,error}=await fn();if(error)throw error;return data;}catch(e){say(e.message||'Account action failed.');if(e.code==='email_not_confirmed'&&!signupMode&&!verifyingEmail){showVerification($('tuEmail').value.trim());say('Your email is not verified yet. Enter your verification code or request a new one.');}}}
@@ -8164,5 +8179,17 @@ html .topbar.service-nav .main-nav > a.active{color:#ffe5a0!important}
 <style id="v226-password-controls">#tuAccountModal .tu-password-wrap{position:relative;display:flex;align-items:center;margin:8px 0 14px}#tuAccountModal .tu-password-wrap .text-input{margin:0;padding-right:78px;min-height:44px}#tuAccountModal .tu-password-toggle{position:absolute;right:6px;top:50%;transform:translateY(-50%);margin:0!important;border:1px solid rgba(243,197,91,.3);border-radius:9px;background:#211a25;color:var(--gold);font-size:13px!important;padding:9px 12px;min-height:34px}#tuAccountModal .tu-password-toggle:focus-visible{outline:2px solid var(--gold)}</style>
 <style id="tu-registration-tabs">#tuAccountModal .tu-auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 18px}#tuAccountModal .tu-auth-tabs button{font-size:14px!important;padding:11px 8px;margin:0!important}#tuAccountModal .tu-auth-tabs button[aria-pressed="true"]{background:linear-gradient(135deg,#ffe8a5,#d79a27);color:#17110a;font-weight:800}#tuAccountModal #tuAccountStatus{font-size:15px;line-height:1.6}#tuAccountModal #tuVerifyCode{font-size:22px;letter-spacing:.18em;text-align:center}</style>
 <style id="v229-quiet-account">#tuSyncStatus:empty{display:none!important}</style>
+<style id="v232-clean-song-cards">
+.track-card .card-actions{grid-template-columns:minmax(0,1fr)!important;}
+.track-card .card-actions .add-playlist-btn,
+html.tu-phone .track-card .card-actions .add-playlist-btn{
+  color:#f3c55b!important;background:rgba(243,197,91,.055)!important;
+  border:1px solid rgba(243,197,91,.30)!important;border-radius:999px!important;
+  font-family:Arial,Helvetica,sans-serif!important;font-weight:800!important;
+  font-size:14px!important;white-space:nowrap!important;
+}
+.track-card .card-actions .add-playlist-btn:hover{background:rgba(243,197,91,.12)!important;border-color:rgba(243,197,91,.5)!important;}
+@media(max-width:760px){html.tu-phone .track-card .card-actions .add-playlist-btn{font-size:12px!important;}}
+</style>
 </body>
 </html>
