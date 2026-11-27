@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.29-quiet-account" />
+  <meta name="tabi-build" content="v2.30-account-prompt-once" />
   <style>
 :root{
   --bg:#08070e;
@@ -4494,7 +4494,7 @@ html.tu-phone .topbar.service-nav .main-nav .desktop-kaila-link{display:none !im
         <a href="#librarySection">Library</a>
         <a class="nav-merch-link" href="https://kailanewyork.wixstudio.com/kailanewyorkllc/blank-3-5-1" target="_blank" rel="noopener">Merch</a>
         <button class="nav-share-link" id="globalShareBtn" type="button" aria-label="Share Tabi Unplugged">Share</button>
-      <button type="button" id="tuAccountButton" class="ghost-btn" aria-haspopup="dialog">My Account</button>
+      <button type="button" id="tuAccountButton" class="ghost-btn" aria-haspopup="dialog">Sign In</button>
       </nav>
       <div class="mobile-nav-actions-row" aria-hidden="true"></div>
     </div>
@@ -8107,14 +8107,25 @@ const copy=x=>JSON.parse(JSON.stringify(x));
 const safe=p=>({id:String(p.id||'').slice(0,200),name:String(p.name||'Playlist'),trackIds:Array.isArray(p.trackIds)?p.trackIds.filter(x=>typeof x==='string'):[],createdAt:Number(p.createdAt)||Date.now(),coverMode:['custom','upload','preset'].includes(p.coverMode)?p.coverMode:'first',coverText:String(p.coverText||'').slice(0,42),coverTheme:['gold','purple','night','pink'].includes(p.coverTheme)?p.coverTheme:'gold',coverImage:typeof p.coverImage==='string'?p.coverImage:'',coverPreset:String(p.coverPreset||'')});
 const mapOf=arr=>new Map(arr.map(p=>[p.id,JSON.stringify(p)]));
 function repaint(){renderPlaylists();if(selectedPlaylistId){if(getPlaylist(selectedPlaylistId))renderPlaylistView();else closePlaylistView(false);}}
-function controls(){button.textContent='My Account';$('tuGuestFields').hidden=!!user||recovering||!!verifyingEmail;$('tuVerifyFields').hidden=!verifyingEmail||!!user||recovering;$('tuMemberFields').hidden=!user||recovering;$('tuRecoveryFields').hidden=!recovering;$('tuAccountEmailLabel').textContent=user?.email||'';}
+function controls(){button.textContent=user?'My Account':'Sign In';$('tuGuestFields').hidden=!!user||recovering||!!verifyingEmail;$('tuVerifyFields').hidden=!verifyingEmail||!!user||recovering;$('tuMemberFields').hidden=!user||recovering;$('tuRecoveryFields').hidden=!recovering;$('tuAccountEmailLabel').textContent=user?.email||'';}
+function offerDeviceImport(owner){
+  const key='tu.playlist.importPromptSeen.'+owner;
+  try {
+    if(localStorage.getItem(key))return false;
+    const existing=new Map(playlists.map(p=>[p.id,JSON.stringify(safe(p))]));
+    const hasNew=guest().map(safe).some(p=>p.id&&existing.get(p.id)!==JSON.stringify(p));
+    if(!hasNew)return false;
+    localStorage.setItem(key,'1');
+    return true;
+  }catch(e){return false;}
+}
 function stash(){if(user)localStorage.setItem('tu.playlist.pending.'+user.id,JSON.stringify([...pending]));}
 function collect(){const now=mapOf(playlists);for(const [id,val] of now)if(baseline.get(id)!==val)pending.set(id,JSON.parse(val));for(const id of baseline.keys())if(!now.has(id))pending.set(id,null);baseline=now;stash();}
 const originalSave=savePlaylists;
 savePlaylists=function(){if(!user){originalSave();return;}try{collect();say('Saving playlists…');sync();}catch(e){say('Local backup failed. Keep this page open and retry sync.');}};
 async function sync(){if(!user||!ready||busy)return;busy=true;const owner=user.id;try{while(pending.size){const [id,value]=pending.entries().next().value;const q=value?client.from('listener_playlists').upsert({user_id:owner,playlist_id:id,data:value,updated_at:new Date().toISOString()}):client.from('listener_playlists').delete().eq('user_id',owner).eq('playlist_id',id);const {error}=await q;if(error)throw error;if(pending.get(id)===value){pending.delete(id);stash();}}say('Playlists synced');}catch(e){say('Sync failed. Your pending edits are kept on this device. Retry sync.');}finally{busy=false;}}
 async function pull(){if(!user||busy||pending.size)return;busy=true;const owner=user.id;try{const {data,error}=await client.from('listener_playlists').select('playlist_id,data').eq('user_id',owner);if(error)throw error;if(user?.id!==owner||pending.size)return;playlists=data.map(r=>safe({...r.data,id:r.playlist_id})).sort((a,b)=>b.createdAt-a.createdAt);baseline=mapOf(playlists);repaint();say('Playlists synced');}catch(e){say('Could not load account playlists. Retry sync.');}finally{busy=false;}}
-async function enter(u){if(!u||user?.id===u.id)return;user=u;verifyingEmail='';ready=false;controls();$('tuMemberFields').hidden=true;say('Loading account playlists…');try{const {data,error}=await client.from('listener_playlists').select('playlist_id,data').eq('user_id',u.id);if(error)throw error;playlists=data.map(r=>safe({...r.data,id:r.playlist_id})).sort((a,b)=>b.createdAt-a.createdAt);pending=new Map(JSON.parse(localStorage.getItem('tu.playlist.pending.'+u.id)||'[]'));for(const [id,p] of pending){playlists=playlists.filter(x=>x.id!==id);if(p)playlists.push(safe(p));}baseline=mapOf(playlists);ready=true;repaint();controls();modal.classList.add('hidden');say('Signed in. Import this device’s existing playlists if desired.');await sync();}catch(e){user=null;ready=false;pending.clear();await client.auth.signOut();playlists=guest();repaint();controls();say('Account playlists could not load. Your device playlists are unchanged. '+(e.message||''));}}
+async function enter(u){if(!u||user?.id===u.id)return;user=u;verifyingEmail='';ready=false;controls();$('tuMemberFields').hidden=true;say('Loading account playlists…');try{const {data,error}=await client.from('listener_playlists').select('playlist_id,data').eq('user_id',u.id);if(error)throw error;playlists=data.map(r=>safe({...r.data,id:r.playlist_id})).sort((a,b)=>b.createdAt-a.createdAt);pending=new Map(JSON.parse(localStorage.getItem('tu.playlist.pending.'+u.id)||'[]'));for(const [id,p] of pending){playlists=playlists.filter(x=>x.id!==id);if(p)playlists.push(safe(p));}baseline=mapOf(playlists);ready=true;repaint();controls();$('tuAccountTitle').textContent='My Account';const offer=offerDeviceImport(u.id);modal.classList.toggle('hidden',!offer);await sync();if(offer)say('This device has existing playlists. Import them to keep both your device and account playlists, or close this window to continue.');}catch(e){user=null;ready=false;pending.clear();await client.auth.signOut();playlists=guest();repaint();controls();say('Account playlists could not load. Your device playlists are unchanged. '+(e.message||''));}}
 button.onclick=()=>{controls();modal.classList.remove('hidden');};$('tuAccountClose').onclick=()=>{if(user&&!ready)return;modal.classList.add('hidden');};
 async function action(fn){if(!client){say('Account service unavailable. Refresh and retry.');return;}try{say('Working…');const {data,error}=await fn();if(error)throw error;return data;}catch(e){say(e.message||'Account action failed.');if(e.code==='email_not_confirmed'&&!signupMode&&!verifyingEmail){showVerification($('tuEmail').value.trim());say('Your email is not verified yet. Enter your verification code or request a new one.');}}}
 let signupMode=false, submitting=false;
