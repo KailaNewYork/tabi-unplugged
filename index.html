@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.32-clean-song-cards" />
+  <meta name="tabi-build" content="v2.33-clean-browsing-cards" />
   <style>
 :root{
   --bg:#08070e;
@@ -5263,10 +5263,9 @@ function renderPlaylistsContent(){
     card.tabIndex = 0;
     card.setAttribute('role','button');
     card.setAttribute('aria-label',`Open ${pl.name}`);
-    card.innerHTML = `<div class="playlist-cover">${playlistCoverMarkup(pl, true)}<span>${plTracks.length}</span></div><strong>${escapeHtml(pl.name)}</strong><small>${plTracks.length} ${plTracks.length===1?'song':'songs'}</small><div class="playlist-card-actions"><button class="mini-btn playlist-share-btn" type="button" aria-label="Share ${escapeHtml(pl.name)}">Share</button></div>`;
+    card.innerHTML = `<div class="playlist-cover">${playlistCoverMarkup(pl, true)}<span>${plTracks.length}</span></div><strong>${escapeHtml(pl.name)}</strong><small>${plTracks.length} ${plTracks.length===1?'song':'songs'}</small>`;
     card.addEventListener('click', (e) => { if(e.target.closest('button')) return; openPlaylist(pl.id); });
     card.addEventListener('keydown', (e) => { if((e.key==='Enter'||e.key===' ') && !e.target.closest('button')){ e.preventDefault(); openPlaylist(pl.id); } });
-    card.querySelector('.playlist-share-btn')?.addEventListener('click', (e) => { e.stopPropagation(); openSharePanel({type:'playlist', id:pl.id}); });
     playlistGrid.appendChild(card);
   });
 }
@@ -7631,10 +7630,8 @@ function renderPublicSessions(){
         <h3>${escTU(session.title)}</h3>
         <p>${escTU(session.description || 'A curated Tabi Unplugged collection.')}</p>
         <div class="public-session-meta">${(session.trackIds||[]).length} song${(session.trackIds||[]).length === 1 ? '' : 's'}</div>
-        <div class="session-share-row"><button class="mini-btn session-share-btn" type="button" aria-label="Share ${escTU(session.title)}">Share</button></div>
       </div>`;
     card.addEventListener('click', () => openPublicSession(session.id));
-    card.querySelector('.session-share-btn')?.addEventListener('click', (e) => { e.stopPropagation(); openSharePanel({type:'session',id:session.id}); });
     grid.appendChild(card);
   });
 }
@@ -7801,13 +7798,11 @@ function renderHomeSessions(){
       </div>
       <h3>${escTU(s.title)}</h3>
       <small>${(s.trackIds||[]).length} song${(s.trackIds||[]).length===1?'':'s'}</small>
-      <div class="session-share-row"><button class="mini-btn session-share-btn" type="button" aria-label="Share ${escTU(s.title)}">Share</button></div>
     </article>
   `).join('');
 
   grid.querySelectorAll('[data-session-id]').forEach(card => {
     card.addEventListener('click', () => openPublicSession(card.dataset.sessionId));
-    card.querySelector('.session-share-btn')?.addEventListener('click', (e) => { e.stopPropagation(); openSharePanel({type:'session',id:card.dataset.sessionId}); });
   });
 }
 
