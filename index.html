@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.33-clean-browsing-cards" />
+  <meta name="tabi-build" content="v2.34-card-share-final" />
   <style>
 :root{
   --bg:#08070e;
@@ -8190,6 +8190,19 @@ html.tu-phone .track-card .card-actions .add-playlist-btn{
 }
 .track-card .card-actions .add-playlist-btn:hover{background:rgba(243,197,91,.12)!important;border-color:rgba(243,197,91,.5)!important;}
 @media(max-width:760px){html.tu-phone .track-card .card-actions .add-playlist-btn{font-size:12px!important;}}
+</style>
+<style id="v234-card-share-final">
+/* Browsing cards only; leave the detail controls and global share intact. */
+html body .track-card .card-share-btn,
+html body .playlist-card .playlist-share-btn,
+html body .home-session-card .session-share-btn,
+html body .public-session-card .session-share-btn,
+html body .home-session-card .session-share-row,
+html body .public-session-card .session-share-row,
+html body .track-card button[aria-label^="Share" i],
+html body .playlist-card button[aria-label^="Share" i],
+html body .home-session-card button[aria-label^="Share" i],
+html body .public-session-card button[aria-label^="Share" i]{display:none!important;}
 </style>
 </body>
 </html>
