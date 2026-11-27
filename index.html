@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.23-stable-playback" />
+  <meta name="tabi-build" content="v2.24-listener-accounts" />
   <style>
 :root{
   --bg:#08070e;
@@ -4494,6 +4494,7 @@ html.tu-phone .topbar.service-nav .main-nav .desktop-kaila-link{display:none !im
         <a href="#librarySection">Library</a>
         <a class="nav-merch-link" href="https://kailanewyork.wixstudio.com/kailanewyorkllc/blank-3-5-1" target="_blank" rel="noopener">Merch</a>
         <button class="nav-share-link" id="globalShareBtn" type="button" aria-label="Share Tabi Unplugged">Share</button>
+      <button type="button" id="tuAccountButton" class="ghost-btn">Sign In</button>
       </nav>
       <div class="mobile-nav-actions-row" aria-hidden="true"></div>
     </div>
@@ -5191,8 +5192,8 @@ function playlistCoverInfo(pl){
 }
 function playlistCoverMarkup(pl, compact=false){
   const info = playlistCoverInfo(pl);
-  if (info.mode === 'image' || info.mode === 'preset') return `<img src="${info.src}" alt="${escapeHtml(pl.name)} playlist cover">`;
-  if (info.mode === 'upload') return `<img class="playlist-upload-cover" src="${info.src}" alt="${escapeHtml(pl.name)} custom playlist cover">`;
+  if (info.mode === 'image' || info.mode === 'preset') return `<img src="${escapeHtml(info.src)}" alt="${escapeHtml(pl.name)} playlist cover">`;
+  if (info.mode === 'upload') return `<img class="playlist-upload-cover" src="${escapeHtml(info.src)}" alt="${escapeHtml(pl.name)} custom playlist cover">`;
   if (info.mode === 'custom'){
     return `<div class="playlist-custom-cover theme-${info.theme}${compact ? ' compact' : ''}"><span>${escapeHtml(info.text)}</span></div>`;
   }
@@ -8095,5 +8096,40 @@ openPlaylist = function(id){
 })();
 </script>
 
+<style>#tuAccountButton{color:var(--gold);white-space:nowrap;border-color:rgba(243,197,91,.5);font-size:14px!important}#tuAccountModal{z-index:200}#tuAccountModal [hidden]{display:none!important}#tuAccountModal .text-input{display:block;width:100%;margin:8px 0 14px}#tuAccountModal button:not(.modal-close){margin:5px 0}#tuAccountStatus{line-height:1.5;overflow-wrap:anywhere}#tuSyncStatus{font-size:12px;color:var(--gold);margin:5px 0}@media(max-width:900px){html.tu-phone .topbar.service-nav .main-nav,.topbar.service-nav .main-nav{grid-template-columns:repeat(3,minmax(0,1fr))!important}html.tu-phone .topbar.service-nav{height:auto!important}#tuAccountButton{padding:7px 4px!important;font-size:12px!important}}</style>
+<div id="tuAccountModal" class="modal-backdrop hidden"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tuAccountTitle"><button type="button" class="modal-close" id="tuAccountClose" aria-label="Close">×</button><div class="eyebrow">TABI UNPLUGGED</div><h3 id="tuAccountTitle">My Account</h3><p class="modal-copy" id="tuAccountStatus" role="status">Sign in to sync your playlists across devices.</p><div id="tuGuestFields"><form id="tuAccountForm"><label>Email<input class="text-input" id="tuEmail" type="email" autocomplete="email" required></label><label>Password<input class="text-input" id="tuPassword" type="password" autocomplete="current-password" minlength="6" required></label><button class="primary-btn full-btn" type="submit">Sign In</button><button class="secondary-btn full-btn" type="button" id="tuSignup">Create Account</button><button class="secondary-btn full-btn" type="button" id="tuReset">Reset Password</button></form></div><div id="tuMemberFields" hidden><p id="tuAccountEmailLabel"></p><button id="tuImport" class="primary-btn full-btn">Import This Device’s Playlists</button><p class="modal-copy">Keeps your existing account playlists and your original device copies.</p><button id="tuRetry" class="secondary-btn full-btn">Refresh / Retry Sync</button><button id="tuSignout" class="secondary-btn full-btn">Sign Out</button></div><div id="tuRecoveryFields" hidden><form id="tuRecoveryForm"><label>New password<input class="text-input" id="tuNewPassword" type="password" minlength="6" autocomplete="new-password" required></label><button class="primary-btn full-btn">Save New Password</button></form></div></section></div><div id="tuSyncStatus" role="status" style="position:fixed;bottom:0;right:10px;z-index:21;background:#11101a;padding:2px 8px;max-width:90vw"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script>(()=>{
+const $=id=>document.getElementById(id), status=$('tuAccountStatus'), modal=$('tuAccountModal'), button=$('tuAccountButton');
+let client, user=null, ready=false, busy=false, baseline=new Map(), pending=new Map(), recovering=false;
+const say=s=>{status.textContent=s; $('tuSyncStatus').textContent=s;};
+const guest=()=>loadPlaylists();
+const copy=x=>JSON.parse(JSON.stringify(x));
+const safe=p=>({id:String(p.id||'').slice(0,200),name:String(p.name||'Playlist'),trackIds:Array.isArray(p.trackIds)?p.trackIds.filter(x=>typeof x==='string'):[],createdAt:Number(p.createdAt)||Date.now(),coverMode:['custom','upload','preset'].includes(p.coverMode)?p.coverMode:'first',coverText:String(p.coverText||'').slice(0,42),coverTheme:['gold','purple','night','pink'].includes(p.coverTheme)?p.coverTheme:'gold',coverImage:typeof p.coverImage==='string'?p.coverImage:'',coverPreset:String(p.coverPreset||'')});
+const mapOf=arr=>new Map(arr.map(p=>[p.id,JSON.stringify(p)]));
+function repaint(){renderPlaylists();if(selectedPlaylistId){if(getPlaylist(selectedPlaylistId))renderPlaylistView();else closePlaylistView(false);}}
+function controls(){button.textContent=user?'My Account':'Sign In';$('tuGuestFields').hidden=!!user||recovering;$('tuMemberFields').hidden=!user||recovering;$('tuRecoveryFields').hidden=!recovering;$('tuAccountEmailLabel').textContent=user?.email||'';}
+function stash(){if(user)localStorage.setItem('tu.playlist.pending.'+user.id,JSON.stringify([...pending]));}
+function collect(){const now=mapOf(playlists);for(const [id,val] of now)if(baseline.get(id)!==val)pending.set(id,JSON.parse(val));for(const id of baseline.keys())if(!now.has(id))pending.set(id,null);baseline=now;stash();}
+const originalSave=savePlaylists;
+savePlaylists=function(){if(!user){originalSave();return;}try{collect();say('Saving playlists…');sync();}catch(e){say('Local backup failed. Keep this page open and retry sync.');}};
+async function sync(){if(!user||!ready||busy)return;busy=true;const owner=user.id;try{while(pending.size){const [id,value]=pending.entries().next().value;const q=value?client.from('listener_playlists').upsert({user_id:owner,playlist_id:id,data:value,updated_at:new Date().toISOString()}):client.from('listener_playlists').delete().eq('user_id',owner).eq('playlist_id',id);const {error}=await q;if(error)throw error;if(pending.get(id)===value){pending.delete(id);stash();}}say('Playlists synced');}catch(e){say('Sync failed. Your pending edits are kept on this device. Retry sync.');}finally{busy=false;}}
+async function pull(){if(!user||busy||pending.size)return;busy=true;const owner=user.id;try{const {data,error}=await client.from('listener_playlists').select('playlist_id,data').eq('user_id',owner);if(error)throw error;if(user?.id!==owner||pending.size)return;playlists=data.map(r=>safe({...r.data,id:r.playlist_id})).sort((a,b)=>b.createdAt-a.createdAt);baseline=mapOf(playlists);repaint();say('Playlists synced');}catch(e){say('Could not load account playlists. Retry sync.');}finally{busy=false;}}
+async function enter(u){if(!u||user?.id===u.id)return;user=u;ready=false;controls();modal.classList.remove('hidden');$('tuMemberFields').hidden=true;say('Loading account playlists…');try{const {data,error}=await client.from('listener_playlists').select('playlist_id,data').eq('user_id',u.id);if(error)throw error;playlists=data.map(r=>safe({...r.data,id:r.playlist_id})).sort((a,b)=>b.createdAt-a.createdAt);pending=new Map(JSON.parse(localStorage.getItem('tu.playlist.pending.'+u.id)||'[]'));for(const [id,p] of pending){playlists=playlists.filter(x=>x.id!==id);if(p)playlists.push(safe(p));}baseline=mapOf(playlists);ready=true;repaint();controls();say('Signed in. Import this device’s existing playlists if desired.');await sync();}catch(e){user=null;ready=false;pending.clear();await client.auth.signOut();playlists=guest();repaint();controls();say('Account playlists could not load. Your device playlists are unchanged. '+(e.message||''));}}
+button.onclick=()=>{controls();modal.classList.remove('hidden');};$('tuAccountClose').onclick=()=>{if(user&&!ready)return;modal.classList.add('hidden');};
+async function action(fn){if(!client){say('Account service unavailable. Refresh and retry.');return;}try{say('Working…');const {data,error}=await fn();if(error)throw error;return data;}catch(e){say(e.message||'Account action failed.');}}
+$('tuAccountForm').onsubmit=async e=>{e.preventDefault();const d=await action(()=>client.auth.signInWithPassword({email:$('tuEmail').value.trim(),password:$('tuPassword').value}));if(d?.user){$('tuPassword').value='';await enter(d.user);}};
+$('tuSignup').onclick=async()=>{if(!$('tuAccountForm').reportValidity())return;const d=await action(()=>client.auth.signUp({email:$('tuEmail').value.trim(),password:$('tuPassword').value,options:{emailRedirectTo:location.origin+location.pathname}}));if(d){$('tuPassword').value='';if(d.session)await enter(d.user);else say('Check your email to confirm your account.');}};
+$('tuReset').onclick=async()=>{if(!$('tuEmail').reportValidity())return;const d=await action(()=>client.auth.resetPasswordForEmail($('tuEmail').value.trim(),{redirectTo:location.origin+location.pathname}));if(d)say('Check your email for a password reset link.');};
+$('tuRecoveryForm').onsubmit=async e=>{e.preventDefault();const d=await action(()=>client.auth.updateUser({password:$('tuNewPassword').value}));if(d){recovering=false;$('tuNewPassword').value='';controls();await enter(d.user);say('Password updated.');}};
+$('tuImport').onclick=()=>{if(!ready)return;const existing=new Map(playlists.map(p=>[p.id,p]));let count=0;for(const raw of guest()){const p=safe(raw);if(!p.id)continue;if(existing.has(p.id)){if(JSON.stringify(existing.get(p.id))===JSON.stringify(p))continue;let n=1;const root=p.id.slice(0,180);while(existing.has(root+'-import-'+n)){const candidate={...p,id:root+'-import-'+n};if(JSON.stringify(existing.get(candidate.id))===JSON.stringify(candidate)){n=0;break;}n++;}if(!n)continue;p.id=root+'-import-'+n;}playlists.unshift(p);existing.set(p.id,p);count++;}if(count){savePlaylists();repaint();}else say('No new device playlists to import.');};
+$('tuRetry').onclick=async()=>{await sync();await pull();};
+$('tuSignout').onclick=async()=>{if(busy){say('Sync in progress. Try again shortly.');return;}await sync();if(pending.size){say('Retry sync before signing out to preserve edits.');return;}const d=await action(()=>client.auth.signOut({scope:'local'}));if(!d && user){/* signOut returns no data on success; auth event handles cleanup */}};
+function leave(){user=null;ready=false;pending.clear();baseline.clear();playlists=guest();repaint();controls();say('Signed out. Device playlists are still available.');}
+if(!window.supabase){say('Account service unavailable. Refresh to retry.');return;}
+client=window.supabase.createClient(TABI_SUPABASE_URL,TABI_SUPABASE_PUBLISHABLE_KEY,{auth:{storageKey:'tabi-listener-auth-v1',persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+client.auth.onAuthStateChange((event,session)=>{setTimeout(()=>{if(event==='PASSWORD_RECOVERY'){recovering=true;controls();modal.classList.remove('hidden');}else if(event==='SIGNED_OUT'){if(user)leave();}else if(session?.user&&!recovering&&['INITIAL_SESSION','SIGNED_IN'].includes(event))enter(session.user);},0);});
+window.addEventListener('focus',async()=>{if(ready){await sync();await pull();}});window.addEventListener('online',async()=>{await sync();await pull();});
+})();
+</script>
 </body>
 </html>
