@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.34-card-share-final" />
+  <meta name="tabi-build" content="v2.35-mobile-continuity" />
   <style>
 :root{
   --bg:#08070e;
@@ -5853,6 +5853,7 @@ function resumePlayback(){
 }
 function pausePlayback(){
   intendedToPlay = false;
+  if(shouldUseNativeMobileAudio()) mobileOnTrackLoad();
   cancelPlayRetry();
   ++playbackLoadToken;
   pendingPlayToken = null;
@@ -5885,15 +5886,26 @@ function safePlay(token=playbackLoadToken, retry=0){
   if(token !== playbackLoadToken || !intendedToPlay || pendingPlayToken === token || playRetryTimer !== null) return;
   if(!audio.paused && !audio.ended) return;
   if(audio.error){ return; }
+  // A backgrounded phone can leave a play() promise unresolved. Release the guard
+  // after a short interval so a later native media event can try again.
+  if(shouldUseNativeMobileAudio()) mobileArmPlayGuard(token);
   if(audioContext?.state === 'suspended') audioContext.resume().catch(()=>{});
   pendingPlayToken = token;
   let attempt;
   try{ attempt = audio.play(); }catch(e){ attempt = Promise.reject(e); }
   Promise.resolve(attempt).then(()=>{
     if(pendingPlayToken === token) pendingPlayToken = null;
+    if(shouldUseNativeMobileAudio()) mobileClearPlayGuard();
   }, err=>{
     if(pendingPlayToken === token) pendingPlayToken = null;
-    if(token !== playbackLoadToken || !intendedToPlay || retry >= 3 || err?.name === 'NotAllowedError' || audio.error) return;
+    if(shouldUseNativeMobileAudio()) mobileClearPlayGuard();
+    if(token !== playbackLoadToken || !intendedToPlay || err?.name === 'NotAllowedError' || audio.error) return;
+    if(shouldUseNativeMobileAudio()){
+      // Mobile transient failures can last beyond three attempts during screen lock.
+      mobileScheduleRecovery(Math.min(8000, 500 * Math.pow(2, Math.min(retry,4))));
+      return;
+    }
+    if(retry >= 3) return;
     const delays=[250,750,1500];
     playRetryTimer=setTimeout(()=>{ playRetryTimer=null; safePlay(token,retry+1); },delays[retry]);
   });
@@ -5902,6 +5914,7 @@ function loadTrack(track, autoplay=false){
   if (!track) return;
   cancelPlayRetry();
   const token = ++playbackLoadToken;
+  if(shouldUseNativeMobileAudio()) mobileOnTrackLoad();
   pendingPlayToken = null;
   sourceErrorRetries = 0;
   tabiResetListenClock();
@@ -5967,6 +5980,99 @@ function shouldUseNativeMobileAudio(){
   return document.documentElement.classList.contains('tu-phone') ||
     window.matchMedia?.('(max-width: 900px)').matches ||
     /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+}
+// v2.35 MOBILE ONLY — playback continuity and interrupted-stream recovery.
+// The desktop audio engine and its retry/error behavior remain unchanged.
+let mobileRecoveryTimer = null;
+let mobilePlayGuardTimer = null;
+let mobileRecoveryAttempts = 0;
+let mobileLastProgressAt = Date.now();
+let mobileLastPosition = 0;
+let mobileSourceRetry = 0;
+let mobileWasPlaying = false;
+function mobileClearPlayGuard(){ clearTimeout(mobilePlayGuardTimer); mobilePlayGuardTimer=null; }
+function mobileOnTrackLoad(){
+  clearTimeout(mobileRecoveryTimer); mobileRecoveryTimer=null;
+  mobileClearPlayGuard();
+  mobileRecoveryAttempts=0; mobileSourceRetry=0;
+  mobileLastProgressAt=Date.now(); mobileLastPosition=0; mobileWasPlaying=false;
+}
+function mobileArmPlayGuard(token){
+  mobileClearPlayGuard();
+  mobilePlayGuardTimer=setTimeout(()=>{
+    mobilePlayGuardTimer=null;
+    if(token!==playbackLoadToken || !intendedToPlay || pendingPlayToken!==token) return;
+    pendingPlayToken=null;
+    if(audio.paused && !audio.error) mobileScheduleRecovery(600);
+  },4500);
+}
+function mobileScheduleRecovery(delay=700){
+  if(!shouldUseNativeMobileAudio() || !intendedToPlay || !currentTrack() || mobileRecoveryTimer!==null) return;
+  const token=playbackLoadToken;
+  mobileRecoveryTimer=setTimeout(()=>{
+    mobileRecoveryTimer=null;
+    if(token!==playbackLoadToken || !intendedToPlay) return;
+    if(audio.ended){ nextTrack(false); return; }
+    if(audio.error){ mobileHandleSourceError(); return; }
+    if(audio.paused){
+      // A user-initiated pause clears intendedToPlay; this only restores interruptions.
+      mobileRecoveryAttempts++;
+      if(pendingPlayToken===token) pendingPlayToken=null;
+      safePlay(token);
+      if(audio.paused && mobileRecoveryAttempts<12)
+        mobileScheduleRecovery(Math.min(10000, 900*Math.pow(1.5,Math.min(mobileRecoveryAttempts,6))));
+    }
+  },delay);
+}
+function mobileHandleSourceError(){
+  if(!shouldUseNativeMobileAudio() || !intendedToPlay || !currentTrack()) return;
+  if(mobileSourceRetry>=3){
+    // Don't permanently abandon the queue after intermittent mobile network errors.
+    mobileScheduleRecovery(10000);
+    return;
+  }
+  const token=playbackLoadToken;
+  const position=Number.isFinite(audio.currentTime)?audio.currentTime:0;
+  mobileSourceRetry++;
+  clearTimeout(mobileRecoveryTimer); mobileRecoveryTimer=null;
+  setTimeout(()=>{
+    if(token!==playbackLoadToken || !intendedToPlay) return;
+    try{
+      audio.load();
+      if(position>0) audio.addEventListener('loadedmetadata',()=>{
+        if(token===playbackLoadToken) try{audio.currentTime=Math.min(position,Math.max(0,(audio.duration||position)-.1));}catch(e){}
+      },{once:true});
+      pendingPlayToken=null;
+      safePlay(token);
+    }catch(e){ mobileScheduleRecovery(1500); }
+  },Math.min(6000,700*mobileSourceRetry));
+}
+if(shouldUseNativeMobileAudio()){
+  audio.addEventListener('playing',()=>{
+    mobileWasPlaying=true; mobileRecoveryAttempts=0;
+    mobileLastProgressAt=Date.now(); mobileClearPlayGuard();
+    clearTimeout(mobileRecoveryTimer); mobileRecoveryTimer=null;
+  });
+  audio.addEventListener('timeupdate',()=>{
+    if(audio.currentTime>mobileLastPosition+.05){
+      mobileLastPosition=audio.currentTime; mobileLastProgressAt=Date.now();
+    }
+  });
+  ['waiting','stalled','suspend'].forEach(event=>audio.addEventListener(event,()=>{
+    if(intendedToPlay && audio.paused) mobileScheduleRecovery(1200);
+  }));
+  audio.addEventListener('pause',()=>{
+    if(intendedToPlay && !audio.ended) mobileScheduleRecovery(900);
+  });
+  // A timer is supplementary: browsers may throttle it with the screen locked.
+  setInterval(()=>{
+    if(!intendedToPlay || !currentTrack()) return;
+    if(audio.ended){ nextTrack(false); return; }
+    if(audio.paused){ mobileScheduleRecovery(250); return; }
+    if(audio.readyState<3 && Date.now()-mobileLastProgressAt>12000){
+      mobileScheduleRecovery(1500);
+    }
+  },3000);
 }
 function ensureRoomBoost(){
   // Mobile lock-screen/background playback is more reliable when the <audio> element
@@ -6064,6 +6170,7 @@ audio.addEventListener('ended',()=>{
 // still intends to play, retry the current source as soon as it is ready again.
 audio.addEventListener('canplay',()=>{ if(intendedToPlay && audio.paused && !audio.ended) safePlay(); });
 audio.addEventListener('error',()=>{
+  if(shouldUseNativeMobileAudio()){ mobileHandleSourceError(); return; }
   if(!intendedToPlay || !currentTrack() || !audio.error) return;
   cancelPlayRetry();
   if(sourceErrorRetries >= 1){ pausePlayback(); return; }
