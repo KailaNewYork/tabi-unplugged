@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.36-mobile-track-handoff" />
+  <meta name="tabi-build" content="v2.38-mobile-continuous-audio" />
   <style>
 :root{
   --bg:#08070e;
@@ -5760,7 +5760,7 @@ function syncPlaybackModeButtons(){
   sOne?.classList.toggle('active', repeatMode === 2);
   sAll?.classList.toggle('active', repeatMode === 1);
 }
-function setRepeatMode(mode){ repeatMode = repeatMode === mode ? 0 : mode; syncPlaybackModeButtons(); }
+function setRepeatMode(mode){ repeatMode = repeatMode === mode ? 0 : mode; syncPlaybackModeButtons(); if(androidContinuous) androidRefreshMode(); }
 function updateSongHash(id, push=false){
   const hash = '#song/' + encodeURIComponent(id);
   try{ if(push) history.pushState({tabiSong:id},'',hash); else history.replaceState({tabiSong:id},'',hash); }catch(e){ location.hash=hash; }
@@ -5843,54 +5843,6 @@ let nextTrackPreloader = null;
 let pendingPlayToken = null;
 let playRetryTimer = null;
 let sourceErrorRetries = 0;
-// v2.36: Only actual mobile devices use the new transition path.
-const mobileTrackHandoff = /Android|iPhone|iPad|iPod|Windows Phone|Mobile/i.test(navigator.userAgent || '') ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-let mobileFinishedToken = -1;
-let mobileUiDeferred = false;
-let mobileTransitioning = false;
-function mobileDeclarePlayback(){
-  if(!mobileTrackHandoff) return;
-  try{ if(navigator.audioSession) navigator.audioSession.type='playback'; }catch(e){}
-}
-function mobileHasNext(){
-  if(!queue.length || currentIndex<0 || repeatMode===2) return false;
-  if(repeatMode===1) return true;
-  if(shuffleOn && queue.length>1){
-    if(shuffleOrder.length && shufflePosition>=0 && shuffleOrder[shufflePosition]===currentIndex)
-      return shufflePosition+1<shuffleOrder.length;
-    return true;
-  }
-  return currentIndex+1<queue.length;
-}
-function mobileFinishTrack(){
-  if(!mobileTrackHandoff || !intendedToPlay || mobileFinishedToken===playbackLoadToken) return;
-  mobileFinishedToken=playbackLoadToken;
-  tabiStopListenClock();
-  const track=currentTrack(), duration=Number(audio.duration)||0;
-  const completed=track && !tabiPlayCountedForLoad && duration>0 &&
-    tabiListenedSecondsForLoad>=Math.max(0,duration-2);
-  const playback=completed ? getTabiPlaybackSource() : null;
-  if(completed) tabiPlayCountedForLoad=true;
-  // Start the next source synchronously, BEFORE analytics or background DOM work.
-  nextTrack(false);
-  if(!intendedToPlay){
-    mobileTransitioning=false;
-    playBtn.textContent='▶';
-    try{ if(navigator.mediaSession) navigator.mediaSession.playbackState='paused'; }catch(e){}
-  }
-  if(completed) recordTabiCompletedPlay(track.id,playback.source,playback.key);
-}
-function mobileRefreshPlayer(){
-  if(!mobileUiDeferred) return;
-  mobileUiDeferred=false;
-  const track=currentTrack();
-  if(!track) return;
-  playerTitle.textContent=track.title; playerArtist.textContent=track.artist; playerCover.src=track.cover;
-  if(heroNow) heroNow.textContent=`Now playing: ${track.title}`;
-  document.title=`${track.title} · Tabi Unplugged`;
-  if(songPageActive){ renderSongPage(track); updateSongHash(track.id,false); }
-}
 function cancelPlayRetry(){
   clearTimeout(playRetryTimer);
   playRetryTimer = null;
@@ -5901,7 +5853,6 @@ function resumePlayback(){
 }
 function pausePlayback(){
   intendedToPlay = false;
-  if(mobileTrackHandoff){ mobileTransitioning=false; audio.autoplay=false; }
   cancelPlayRetry();
   ++playbackLoadToken;
   pendingPlayToken = null;
@@ -5930,11 +5881,10 @@ function preloadUpcomingTrack(){
     nextTrackPreloader.load();
   }catch(e){}
 }
-function safePlay(token=playbackLoadToken, retry=0, forceMobileStart=false){
+function safePlay(token=playbackLoadToken, retry=0){
   if(token !== playbackLoadToken || !intendedToPlay || pendingPlayToken === token || playRetryTimer !== null) return;
-  if(!audio.paused && !audio.ended && !(mobileTrackHandoff && forceMobileStart)) return;
+  if(!audio.paused && !audio.ended) return;
   if(audio.error){ return; }
-  if(mobileTrackHandoff) mobileDeclarePlayback();
   if(audioContext?.state === 'suspended') audioContext.resume().catch(()=>{});
   pendingPlayToken = token;
   let attempt;
@@ -5948,6 +5898,144 @@ function safePlay(token=playbackLoadToken, retry=0, forceMobileStart=false){
     playRetryTimer=setTimeout(()=>{ playRetryTimer=null; safePlay(token,retry+1); },delays[retry]);
   });
 }
+
+// v2.38: mobile-only continuous audio, selected by browser capability.
+const mobileAudioDevice = /Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(navigator.userAgent || '') ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const mobileAudioSource = mobileAudioDevice ? [window.MediaSource, window.ManagedMediaSource].find(C => {
+  try { return C && C.isTypeSupported('audio/mpeg'); } catch(e) { return false; }
+}) : null;
+const androidContinuous = !!mobileAudioSource;
+let androidStream = null;
+const nativeTime = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');
+const nativeDuration = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'duration');
+function androidCloseStream(){
+  const old=androidStream; androidStream=null;
+  if(old){ old.abort.abort(); URL.revokeObjectURL(old.url); }
+}
+function androidSegment(){
+  const st=androidStream;
+  return st?.segments[st.position] || null;
+}
+if(androidContinuous){
+  Object.defineProperty(audio,'currentTime',{configurable:true,get(){
+    const seg=androidSegment(); const t=nativeTime.get.call(audio);
+    return seg?Math.max(0,Math.min(seg.end-seg.start,t-seg.start)):t;
+  },set(v){const seg=androidSegment(); nativeTime.set.call(audio,seg?seg.start+Math.max(0,Math.min(seg.end-seg.start,Number(v))):v);}});
+  Object.defineProperty(audio,'duration',{configurable:true,get(){
+    const seg=androidSegment(); return seg?seg.end-seg.start:nativeDuration.get.call(audio);
+  }});
+}
+function androidPlan(st){
+  if(st.repeat===2) return st.order[0];
+  if(st.cursor>=st.order.length){
+    if(st.repeat!==1) return null;
+    st.cursor=0;
+    if(st.shuffle && st.order.length>1){
+      const last=st.order[st.order.length-1];
+      st.order=st.order.slice();
+      for(let i=st.order.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1)); [st.order[i],st.order[j]]=[st.order[j],st.order[i]];}
+      if(st.order[0]===last) [st.order[0],st.order[1]]=[st.order[1],st.order[0]];
+    }else if(!st.shuffle) st.order=st.fullOrder.slice();
+  }
+  return st.order[st.cursor++];
+}
+function androidAppend(sb, bytes){return new Promise((resolve,reject)=>{
+  const clean=()=>{sb.removeEventListener('updateend',done);sb.removeEventListener('error',fail);sb.removeEventListener('abort',fail);};
+  const done=()=>{clean();resolve();}; const fail=()=>{clean();reject(new Error('Audio buffer failed'));};
+  sb.addEventListener('updateend',done);sb.addEventListener('error',fail);sb.addEventListener('abort',fail);
+  try{sb.appendBuffer(bytes);}catch(e){clean();reject(e);}
+});}
+async function androidFill(st){
+  if(androidStream!==st || !st.sb || st.filling || st.finished) return;
+  st.filling=true;
+  try{
+    while(androidStream===st && st.segments.length-st.position<5){
+      const index=androidPlan(st);
+      if(index===null){st.finished=true;if(st.ms.readyState==='open') st.ms.endOfStream();break;}
+      const track=st.queue[index];
+      const res=await fetch(track.audio,{signal:st.abort.signal});
+      if(!res.ok) throw new Error('Audio HTTP '+res.status);
+      const bytes=await res.arrayBuffer();
+      if(androidStream!==st) return;
+      const start=st.segments.length?st.segments[st.segments.length-1].end:0;
+      await androidAppend(st.sb,bytes);
+      if(androidStream!==st) return;
+      const end=st.sb.buffered.end(st.sb.buffered.length-1);
+      if(!(end>start)) throw new Error('Empty MPEG segment');
+      st.segments.push({index,track,start,end});
+      if(st.segments.length===1){
+        if(st.seek>0) nativeTime.set.call(audio,Math.min(end-.05,st.seek));
+        durationEl.textContent=fmt(end-start);
+        if(typeof songDuration!=='undefined' && songDuration) songDuration.textContent=fmt(end-start);
+        if(st.autoplay) safePlay();
+      }
+    }
+  }catch(e){
+    if(androidStream!==st) return;
+    console.warn('Mobile continuous audio:',e);
+    // Keep playing already buffered material; fall back to the normal player if no audio was buffered.
+    if(!st.segments.length){
+      const track=st.queue[currentIndex]; const seek=st.seek; const autoplay=intendedToPlay;
+      androidCloseStream(); audio.src=track.audio; pendingPlayToken=null;
+      if(seek>0) audio.addEventListener('loadedmetadata',()=>{audio.currentTime=seek;},{once:true});
+      if(autoplay) safePlay();
+    }else{st.finished=true; if(st.ms.readyState==='open' && !st.sb.updating) st.ms.endOfStream();}
+  }finally{st.filling=false;}
+}
+function androidStartStream(track,autoplay,seek=0){
+  androidCloseStream();
+  if (mobileAudioSource === window.ManagedMediaSource) audio.disableRemotePlayback = true;
+  const ms=new mobileAudioSource(); const url=URL.createObjectURL(ms);
+  const fullOrder=queue.map((_,i)=>i);
+  const order=repeatMode===2?[currentIndex]:shuffleOn&&shuffleOrder.length?shuffleOrder.slice(Math.max(0,shufflePosition)):fullOrder.slice(currentIndex);
+  const st={ms,url,abort:new AbortController(),queue:queue.slice(),order,fullOrder,cursor:0,repeat:repeatMode,shuffle:shuffleOn,segments:[],position:0,seek,autoplay};
+  androidStream=st;
+  ms.addEventListener('sourceopen',()=>{
+    if(androidStream!==st)return;
+    try{st.sb=ms.addSourceBuffer('audio/mpeg');st.sb.mode='sequence';androidFill(st);}
+    catch(e){androidCloseStream();audio.src=track.audio;pendingPlayToken=null;if(intendedToPlay)safePlay();}
+  },{once:true});
+  audio.src=url;
+  if(autoplay)safePlay();
+}
+function androidSyncTrack(){
+  const st=androidStream;if(!st||!st.segments.length)return;
+  const t=nativeTime.get.call(audio);
+  while(st.position+1<st.segments.length && t>=st.segments[st.position+1].start){
+    const old=st.segments[st.position];
+    tabiStopListenClock();
+    if(!tabiPlayCountedForLoad && tabiListenedSecondsForLoad>=Math.max(0,old.end-old.start-2)){
+      const playback=getTabiPlaybackSource();recordTabiCompletedPlay(old.track.id,playback.source,playback.key);
+    }
+    st.position++;const seg=st.segments[st.position];currentIndex=seg.index;
+    if(shuffleOn)shufflePosition=shuffleOrder.indexOf(currentIndex);
+    tabiResetListenClock();if(!audio.paused)tabiStartListenClock();
+    playerTitle.textContent=seg.track.title;playerArtist.textContent=seg.track.artist;playerCover.src=seg.track.cover;
+    updateMediaSessionMetadata(seg.track);document.title=seg.track.title+' · Tabi Unplugged';
+    durationEl.textContent=fmt(seg.end-seg.start);
+    if(typeof songDuration!=='undefined' && songDuration)songDuration.textContent=fmt(seg.end-seg.start);
+    if(!document.hidden){renderTracks();if(songPageActive){renderSongPage(seg.track);updateSongHash(seg.track.id,false);}}
+  }
+  // Bound memory by dropping audio well behind the current track.
+  if(st.sb && !st.sb.updating && !st.filling && st.position>1 && st.sb.buffered.length){
+    const cutoff=st.segments[st.position-1].start;
+    if(st.sb.buffered.start(0)<cutoff-.1){try{st.sb.remove(0,cutoff);st.sb.addEventListener('updateend',()=>androidFill(st),{once:true});return;}catch(e){}}
+  }
+  androidFill(st);
+}
+function androidRefreshMode(){
+  if(!androidStream || !currentTrack())return;
+  const seek=audio.currentTime;const autoplay=intendedToPlay;
+  cancelPlayRetry();++playbackLoadToken;pendingPlayToken=null;
+  androidStartStream(currentTrack(),autoplay,seek);
+}
+if(androidContinuous){
+  audio.addEventListener('timeupdate',androidSyncTrack);
+  audio.addEventListener('ended',androidSyncTrack);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){androidSyncTrack();if(songPageActive&&currentTrack())renderSongPage(currentTrack());}});
+}
+
 function loadTrack(track, autoplay=false){
   if (!track) return;
   cancelPlayRetry();
@@ -5957,21 +6045,12 @@ function loadTrack(track, autoplay=false){
   tabiResetListenClock();
   intendedToPlay = !!autoplay;
   audio.preload = 'auto';
-  if(mobileTrackHandoff){
-    mobileDeclarePlayback();
-    mobileTransitioning=!!autoplay;
-    // Preserve the browser's playback intent through resource selection.
-    audio.autoplay=!!autoplay;
-  }
-  audio.src = track.audio;
+  if(androidContinuous){
+    try { androidStartStream(track,autoplay); }
+    catch(e) { androidCloseStream(); audio.src=track.audio; if(autoplay) safePlay(token); }
+  } else { audio.src = track.audio; }
   // Assigning src initiates resource selection; play immediately on the same media element.
-  if (autoplay) safePlay(token,0,mobileTrackHandoff);
-  if(mobileTrackHandoff && document.hidden){
-    mobileUiDeferred=true;
-    updateMediaSessionMetadata(track);
-    return;
-  }
-  if(mobileTrackHandoff) mobileUiDeferred=false;
+  if (autoplay && !androidContinuous) safePlay(token);
   playerTitle.textContent = track.title; playerArtist.textContent = track.artist; playerCover.src = track.cover;
   updateMediaSessionMetadata(track);
   if (heroNow) heroNow.textContent = `Now playing: ${track.title}`; document.title = `${track.title} · Tabi Unplugged`; if(!document.hidden) renderTracks();
@@ -5981,7 +6060,7 @@ function loadTrack(track, autoplay=false){
 function playTrackById(id, autoplay=true){ const source = displayTracks.some(t=>t.id===id) ? displayTracks : tracks; setQueue(source, id); loadTrack(currentTrack(), autoplay); }
 function nextTrack(manual=false){
   if (!queue.length) return;
-  if (repeatMode === 2 && !manual){ tabiResetListenClock(); audio.currentTime = 0; if(mobileTrackHandoff){ mobileFinishedToken=-1; mobileTransitioning=true; } safePlay(); return; }
+  if (repeatMode === 2 && !manual){ tabiResetListenClock(); audio.currentTime = 0; safePlay(); return; }
   if (shuffleOn && queue.length > 1){
     if(!shuffleOrder.length || shufflePosition < 0 || shuffleOrder[shufflePosition] !== currentIndex) buildShuffleOrder(currentIndex);
     shufflePosition += 1;
@@ -5995,7 +6074,6 @@ function nextTrack(manual=false){
       } else {
         shufflePosition = shuffleOrder.length - 1;
         intendedToPlay=false;
-        if(mobileTrackHandoff) audio.autoplay=false;
         audio.pause();
         return;
       }
@@ -6005,7 +6083,7 @@ function nextTrack(manual=false){
     currentIndex += 1;
     if (currentIndex >= queue.length){
       if (repeatMode === 1 || manual) currentIndex = 0;
-      else { currentIndex = queue.length - 1; intendedToPlay=false; if(mobileTrackHandoff) audio.autoplay=false; audio.pause(); return; }
+      else { currentIndex = queue.length - 1; intendedToPlay=false; audio.pause(); return; }
     }
   }
   loadTrack(currentTrack(), true);
@@ -6103,27 +6181,12 @@ audio.addEventListener('play',()=>{
   try{ if('mediaSession' in navigator) navigator.mediaSession.playbackState='playing'; }catch(e){}
   if(!document.hidden) renderTracks();
 });
-audio.addEventListener('playing',()=>{ if(mobileTrackHandoff) mobileTransitioning=false; tabiStartListenClock(); });
-audio.addEventListener('pause',()=>{
-  tabiStopListenClock();
-  // A source change can emit pause even though the listener wants continuous play.
-  if(mobileTrackHandoff && intendedToPlay && (mobileTransitioning || (audio.ended && (mobileHasNext() || repeatMode===2)))) return;
-  playBtn.textContent='▶'; try{ if('mediaSession' in navigator) navigator.mediaSession.playbackState='paused'; }catch(e){} if(!document.hidden) renderTracks();
-});
-audio.addEventListener('timeupdate',()=>{
-  // Mobile-only background handoff: before the OS suspends JS at natural EOF.
-  // At most 0.35 seconds of the current track may be omitted; foreground plays remain complete.
-  if(mobileTrackHandoff && document.hidden && intendedToPlay && !audio.paused && !audio.seeking &&
-      !mobileTransitioning && mobileHasNext() && Number.isFinite(audio.duration) && audio.duration>1 &&
-      audio.currentTime>0 && audio.duration-audio.currentTime<=0.35 && audio.duration-audio.currentTime>=0){
-    mobileFinishTrack(); return;
-  }
-  progress.value = audio.duration ? (audio.currentTime/audio.duration)*100 : 0; currentTimeEl.textContent = fmt(audio.currentTime); syncMediaSessionPosition();
-});
+audio.addEventListener('playing',()=>{ tabiStartListenClock(); });
+audio.addEventListener('pause',()=>{ tabiStopListenClock(); playBtn.textContent='▶'; try{ if('mediaSession' in navigator) navigator.mediaSession.playbackState='paused'; }catch(e){} if(!document.hidden) renderTracks(); });
+audio.addEventListener('timeupdate',()=>{ progress.value = audio.duration ? (audio.currentTime/audio.duration)*100 : 0; currentTimeEl.textContent = fmt(audio.currentTime); syncMediaSessionPosition(); });
 audio.addEventListener('loadedmetadata',()=> durationEl.textContent = fmt(audio.duration));
 audio.addEventListener('ended',()=>{
   if(!audio.ended || !intendedToPlay) return;
-  if(mobileTrackHandoff){ mobileFinishTrack(); return; }
   tabiStopListenClock();
   const track=currentTrack();
   const duration=Number(audio.duration)||0;
@@ -6144,6 +6207,7 @@ audio.addEventListener('canplay',()=>{ if(intendedToPlay && audio.paused && !aud
 audio.addEventListener('error',()=>{
   if(!intendedToPlay || !currentTrack() || !audio.error) return;
   cancelPlayRetry();
+  if(androidStream){ const track=currentTrack(); const pos=audio.currentTime; androidCloseStream(); audio.src=track.audio; pendingPlayToken=null; if(pos>0) audio.addEventListener("loadedmetadata",()=>{audio.currentTime=pos;},{once:true}); safePlay(); return; }
   if(sourceErrorRetries >= 1){ pausePlayback(); return; }
   sourceErrorRetries++;
   const failedToken=++playbackLoadToken;
@@ -6161,10 +6225,6 @@ audio.addEventListener('error',()=>{
 });
 document.addEventListener('visibilitychange',()=>{
   if(!document.hidden){
-    if(mobileTrackHandoff){
-      mobileRefreshPlayer();
-      if(intendedToPlay && currentTrack() && audio.ended) mobileFinishTrack();
-    }
     if(intendedToPlay && currentTrack() && audio.paused && !audio.ended) safePlay();
     renderTracks();
   }
@@ -6174,7 +6234,7 @@ window.addEventListener('pageshow',()=>{
 });
 playBtn.addEventListener('click',()=>{ if (!currentTrack()){ playAll(false); return; } if (audio.paused){ resumePlayback(); } else { pausePlayback(); } });
 nextBtn.addEventListener('click',()=>nextTrack(true)); prevBtn.addEventListener('click',prevTrack);
-shuffleBtn.addEventListener('click',()=>{ shuffleOn=!shuffleOn; if(shuffleOn && queue.length) buildShuffleOrder(currentIndex); else {shuffleOrder=[];shufflePosition=-1;} syncPlaybackModeButtons(); });
+shuffleBtn.addEventListener('click',()=>{ shuffleOn=!shuffleOn; if(shuffleOn && queue.length) buildShuffleOrder(currentIndex); else {shuffleOrder=[];shufflePosition=-1;} syncPlaybackModeButtons(); if(androidContinuous) androidRefreshMode(); });
 repeatOneBtn.addEventListener('click',()=>setRepeatMode(2));
 repeatBtn.addEventListener('click',()=>setRepeatMode(1));
 progress.addEventListener('input',()=>{ if(audio.duration) audio.currentTime=(Number(progress.value)/100)*audio.duration; });
@@ -6256,7 +6316,7 @@ songPageBack?.addEventListener('click',closeSongPage);
 songPlayBtn?.addEventListener('click',()=>{ if(!currentTrack()){playAll(false);return;} if(audio.paused){ resumePlayback(); } else { pausePlayback(); } });
 songPrevBtn?.addEventListener('click',prevTrack);
 songNextBtn?.addEventListener('click',()=>nextTrack(true));
-songShuffleBtn?.addEventListener('click',()=>{shuffleOn=!shuffleOn;if(shuffleOn && queue.length) buildShuffleOrder(currentIndex); else {shuffleOrder=[];shufflePosition=-1;} syncPlaybackModeButtons();});
+songShuffleBtn?.addEventListener('click',()=>{shuffleOn=!shuffleOn;if(shuffleOn && queue.length) buildShuffleOrder(currentIndex); else {shuffleOrder=[];shufflePosition=-1;} syncPlaybackModeButtons();if(androidContinuous) androidRefreshMode();});
 songRepeatOneBtn?.addEventListener('click',()=>setRepeatMode(2));
 songRepeatAllBtn?.addEventListener('click',()=>setRepeatMode(1));
 function publicShareUrlFor(target){
