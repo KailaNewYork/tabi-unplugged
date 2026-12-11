@@ -8,7 +8,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.47-album-grid" />
+  <meta name="tabi-build" content="v2.48-live-song-library" />
   <style>
 :root{
   --bg:#08070e;
@@ -5014,6 +5014,7 @@ window.TABI_TRACKS = [
   <script>
 console.info('Tabi Unplugged build v1.65-all-curated-sessions');
 const tracks = [...window.TABI_TRACKS].filter(track => track.published !== false);
+const bundledTracks = [...tracks];
 const audio = document.getElementById('audio');
 const trackGrid = document.getElementById('trackGrid');
 const playlistTrackGrid = document.getElementById('playlistTrackGrid');
@@ -5215,12 +5216,12 @@ function trackCard(track, context='library'){
   card.dataset.id = track.id;
   card.innerHTML = `
     <div class="cover-wrap">
-      <img src="${track.cover}" alt="${track.title} cover" loading="lazy">
-      <button class="card-play" aria-label="Play ${track.title}">${track.id === activeId && !audio.paused ? '❚❚' : '▶'}</button>
+      <img src="${escapeHtml(track.cover)}" alt="${escapeHtml(track.title)} cover" loading="lazy">
+      <button class="card-play" aria-label="Play ${escapeHtml(track.title)}">${track.id === activeId && !audio.paused ? '❚❚' : '▶'}</button>
     </div>
     <div class="card-meta">
-      <strong title="${track.title}">${track.title}</strong>
-      <span>${track.artist}</span>
+      <strong title="${escapeHtml(track.title)}">${escapeHtml(track.title)}</strong>
+      <span>${escapeHtml(track.artist)}</span>
     </div>
     <div class="card-actions" style="display:flex !important;width:100% !important;gap:8px !important;">
       ${context === 'playlist'
@@ -5244,6 +5245,7 @@ function trackCard(track, context='library'){
 }
 
 function renderTracks(){
+  document.getElementById('trackCount').textContent = String(tracks.length);
   trackGrid.innerHTML = '';
   if (!displayTracks.length){ trackGrid.innerHTML = '<div class="empty-state">No songs found.</div>'; return; }
   displayTracks.forEach(track => trackGrid.appendChild(trackCard(track, 'library')));
@@ -5744,7 +5746,7 @@ function renderPlaylistSongPickerContent(){
     const added = pl.trackIds.includes(track.id);
     const btn = document.createElement('button');
     btn.className = 'playlist-song-option' + (added ? ' added' : '');
-    btn.innerHTML = `<img src="${track.cover}" alt=""><span class="song-picker-meta"><strong>${escapeHtml(track.title)}</strong><small>${escapeHtml(track.artist)}</small></span><span class="song-picker-state">${added ? '✓ Added' : '＋ Add'}</span>`;
+    btn.innerHTML = `<img src="${escapeHtml(track.cover)}" alt=""><span class="song-picker-meta"><strong>${escapeHtml(track.title)}</strong><small>${escapeHtml(track.artist)}</small></span><span class="song-picker-state">${added ? '✓ Added' : '＋ Add'}</span>`;
     btn.addEventListener('click', () => {
       if (pl.trackIds.includes(track.id)) pl.trackIds = pl.trackIds.filter(id => id !== track.id);
       else pl.trackIds.push(track.id);
@@ -8143,7 +8145,7 @@ function renderAffirmationSearchResults(){
 
   affirmationSearchResults.innerHTML = affirmationSearchMatches.map((t,i)=>`
     <button class="affirmation-search-result" type="button" data-affirmation-result="${t.id}" role="option">
-      <img src="${t.cover}" alt="">
+      <img src="${escapeHtml(t.cover)}" alt="">
       <span>
         <strong>${escapeHtml(t.title)}</strong>
         <small>Open Affirmation Page</small>
@@ -8516,6 +8518,50 @@ html body .public-session-card button[aria-label^="Share" i]{display:none!import
    if(!response.ok) throw new Error(`${path.split('?')[0]}: HTTP ${response.status}`);
    return response.json();
  }
+ // Fetch the complete published catalog, including future uploads. Keep bundled IDs stable.
+ async function readPublishedSongs(){
+   const rows=[]; let cursor=0;
+   for(;;){
+     const page=await readTable('songs?select=id,title,slug,audio_url,cover_url,is_published&is_published=eq.true&order=id.asc&limit=500&id=gt.'+cursor);
+     if(!Array.isArray(page)) throw new Error('Invalid song catalog');
+     if(!page.length) return rows;
+     rows.push(...page);
+     const next=Number(page[page.length-1].id);
+     if(!Number.isSafeInteger(next)||next<=cursor) throw new Error('Invalid song catalog cursor');
+     cursor=next;
+   }
+ }
+ function safeMedia(value){
+   if(typeof value!=='string'||!value.trim()) return '';
+   try{const u=new URL(value,location.href);return ['https:','http:'].includes(u.protocol)&&!u.username&&!u.password?u.href:'';}catch(e){return '';}
+ }
+ function mergePublishedSongs(rows){
+   const originalBySlug=new Map(bundledTracks.map(t=>[t.id,t]));
+   const originalByAudio=new Map(bundledTracks.map(t=>[safeMedia(t.audio),t]));
+   const next=[...bundledTracks], used=new Set(next.map(t=>t.id));
+   const byDatabaseId=new Map();
+   for(const db of rows){
+     if(db.is_published!==true) continue;
+     const audioURL=safeMedia(db.audio_url);
+     const existing=originalBySlug.get(db.slug)||originalByAudio.get(audioURL);
+     if(existing){byDatabaseId.set(String(db.id),existing);continue;}
+     if(!audioURL||!String(db.title||'').trim()) continue;
+     const id=typeof db.slug==='string'&&/^[a-zA-Z0-9_-]+$/.test(db.slug)&&!used.has(db.slug)?db.slug:'studio-song-'+db.id;
+     if(used.has(id))continue;
+     const track={id,title:String(db.title),artist:'Tabi Unplugged',audio:audioURL,cover:safeMedia(db.cover_url)||bundledTracks[0].cover,published:true};
+     used.add(id);next.push(track);byDatabaseId.set(String(db.id),track);
+   }
+   const changed=JSON.stringify(tracks)!==JSON.stringify(next);
+   if(changed){
+     tracks.splice(0,tracks.length,...next);
+     if(currentIndex<0)queue=[...tracks];
+     refreshOrder();renderPlaylists();
+     if(!document.getElementById('playlistSongModal').classList.contains('hidden'))renderPlaylistSongPicker();
+     const deep=location.hash.match(/^#song\/(.+)$/);
+     if(currentIndex<0&&deep){try{const id=decodeURIComponent(deep[1]);if(getTrackById(id))openSongPage(id,'library',false,false);}catch(e){console.warn('Song link unavailable',e);}}
+   }
+   return byDatabaseId;
+ }
  function coverMarkup(url){return url ? `<img src="${escTU(url)}" alt="" loading="lazy">` : '<div class="public-session-fallback">TU</div>';}
  function close(){modal.classList.add('hidden');}
  function start(row){if(!row?.track)return; close(); shuffleOn=false; syncPlaybackModeButtons(); openSongPage(row.track.id,'album',true,true);}
@@ -8536,13 +8582,15 @@ html body .public-session-card button[aria-label^="Share" i]{display:none!import
  async function refresh(){
    if(loading)return;loading=true;
    try{
+     let songs=[], mapped=new Map(),mappingFailed=false;
+     try{songs=await readPublishedSongs();mapped=mergePublishedSongs(songs);}catch(e){mappingFailed=true;console.warn('Live song catalog unavailable; retaining current library',e);}
      const records=await readTable('studio_albums?select=id,title,description,cover_url,track_ids,is_published&is_published=eq.true&order=title.asc');
-     let songs=[];let mappingFailed=false;
-     try{songs=await readTable('songs?select=*');}catch(e){mappingFailed=true;console.warn('Album song mapping unavailable',e);}
-     const byId=new Map(songs.map(r=>[String(r.id),r]));
+     let mappingRows=songs;
+     try{mappingRows=await readTable('songs?select=id,title,slug,audio_url');}catch(e){console.warn('Legacy album mapping unavailable',e);}
+     const byId=new Map(mappingRows.map(r=>[String(r.id),r]));
      function resolve(id){
        const db=byId.get(String(id));
-       let track=tracks.find(t=>String(t.id)===String(id));
+       let track=mapped.get(String(id))||tracks.find(t=>String(t.id)===String(id));
        if(!track && db){
          const slug=db.slug||db.song_slug||db.track_slug;
          if(slug)track=tracks.find(t=>t.id===slug);
