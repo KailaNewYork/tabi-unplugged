@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.38-mobile-continuous-audio" />
+  <meta name="tabi-build" content="v2.39-mobile-continuous-recovery" />
   <style>
 :root{
   --bg:#08070e;
@@ -5946,43 +5946,87 @@ function androidAppend(sb, bytes){return new Promise((resolve,reject)=>{
   sb.addEventListener('updateend',done);sb.addEventListener('error',fail);sb.addEventListener('abort',fail);
   try{sb.appendBuffer(bytes);}catch(e){clean();reject(e);}
 });}
+// Keep a bounded local record of exactly which source fails on this device.
+// This never modifies or removes songs from any listener playlist.
+function tabiLogAudioFailure(track, reason){
+  const item={song:track?.title||'Unknown',id:track?.id||'',reason:String(reason||'audio failure').slice(0,180),at:new Date().toISOString()};
+  console.warn('Tabi mobile song transition:',item);
+  try{
+    const key='tabi.mobile.audio.failures.v239';
+    const old=JSON.parse(localStorage.getItem(key)||'[]');
+    localStorage.setItem(key,JSON.stringify([...old.slice(-49),item]));
+  }catch(e){}
+}
 async function androidFill(st){
   if(androidStream!==st || !st.sb || st.filling || st.finished) return;
   st.filling=true;
   try{
-    while(androidStream===st && st.segments.length-st.position<5){
+    while(androidStream===st && !st.finished && st.segments.length-st.position<5){
       const index=androidPlan(st);
-      if(index===null){st.finished=true;if(st.ms.readyState==='open') st.ms.endOfStream();break;}
+      if(index===null){
+        st.finished=true;
+        if(st.ms.readyState==='open' && !st.sb.updating) st.ms.endOfStream();
+        break;
+      }
       const track=st.queue[index];
-      const res=await fetch(track.audio,{signal:st.abort.signal});
-      if(!res.ok) throw new Error('Audio HTTP '+res.status);
-      const bytes=await res.arrayBuffer();
-      if(androidStream!==st) return;
+      if(!track?.audio) {tabiLogAudioFailure(track,'Missing song audio URL');continue;}
+      let bytes=null, lastError=null;
+      // A single failed request must never terminate the entire queued stream.
+      for(let attempt=0;attempt<3 && androidStream===st;attempt++){
+        try{
+          const res=await fetch(track.audio,{signal:st.abort.signal,cache:attempt?'reload':'default'});
+          if(!res.ok) throw new Error('Audio HTTP '+res.status);
+          const buffer=await res.arrayBuffer();
+          if(buffer.byteLength<128) throw new Error('Empty or truncated song');
+          bytes=buffer;break;
+        }catch(err){
+          if(st.abort.signal.aborted || androidStream!==st)return;
+          lastError=err;
+        }
+      }
+      if(androidStream!==st)return;
+      if(!bytes){
+        tabiLogAudioFailure(track,lastError?.message||'Audio unavailable after 3 attempts');
+        // Keep the rest of the playlist moving instead of abandoning the stream.
+        if(!st.segments.length){
+          const seek=st.seek, autoplay=intendedToPlay;
+          androidCloseStream();audio.src=track.audio;pendingPlayToken=null;
+          if(seek>0)audio.addEventListener('loadedmetadata',()=>{audio.currentTime=seek;},{once:true});
+          if(autoplay)safePlay();
+          return;
+        }
+        continue;
+      }
       const start=st.segments.length?st.segments[st.segments.length-1].end:0;
-      await androidAppend(st.sb,bytes);
-      if(androidStream!==st) return;
-      const end=st.sb.buffered.end(st.sb.buffered.length-1);
-      if(!(end>start)) throw new Error('Empty MPEG segment');
-      st.segments.push({index,track,start,end});
-      if(st.segments.length===1){
-        if(st.seek>0) nativeTime.set.call(audio,Math.min(end-.05,st.seek));
-        durationEl.textContent=fmt(end-start);
-        if(typeof songDuration!=='undefined' && songDuration) songDuration.textContent=fmt(end-start);
-        if(st.autoplay) safePlay();
+      try{
+        await androidAppend(st.sb,bytes);
+        if(androidStream!==st)return;
+        const end=st.sb.buffered.end(st.sb.buffered.length-1);
+        if(!(end>start))throw new Error('Audio segment has no playable duration');
+        st.segments.push({index,track,start,end});
+        if(st.segments.length===1){
+          if(st.seek>0)nativeTime.set.call(audio,Math.min(end-.05,st.seek));
+          durationEl.textContent=fmt(end-start);
+          if(typeof songDuration!=='undefined' && songDuration)songDuration.textContent=fmt(end-start);
+          if(st.autoplay)safePlay();
+        }
+      }catch(err){
+        tabiLogAudioFailure(track,err?.message||'Cannot append audio');
+        // A SourceBuffer failure can poison the MSE pipeline. Finish existing
+        // buffered audio; the native ended handler advances the queue.
+        if(!st.segments.length){
+          androidCloseStream();audio.src=track.audio;pendingPlayToken=null;
+          if(intendedToPlay)safePlay();
+          return;
+        }
+        st.finished=true;
+        if(st.ms.readyState==='open' && !st.sb.updating){try{st.ms.endOfStream();}catch(e){}}
+        break;
       }
     }
-  }catch(e){
-    if(androidStream!==st) return;
-    console.warn('Mobile continuous audio:',e);
-    // Keep playing already buffered material; fall back to the normal player if no audio was buffered.
-    if(!st.segments.length){
-      const track=st.queue[currentIndex]; const seek=st.seek; const autoplay=intendedToPlay;
-      androidCloseStream(); audio.src=track.audio; pendingPlayToken=null;
-      if(seek>0) audio.addEventListener('loadedmetadata',()=>{audio.currentTime=seek;},{once:true});
-      if(autoplay) safePlay();
-    }else{st.finished=true; if(st.ms.readyState==='open' && !st.sb.updating) st.ms.endOfStream();}
   }finally{st.filling=false;}
 }
+
 function androidStartStream(track,autoplay,seek=0){
   androidCloseStream();
   if (mobileAudioSource === window.ManagedMediaSource) audio.disableRemotePlayback = true;
@@ -6186,6 +6230,7 @@ audio.addEventListener('pause',()=>{ tabiStopListenClock(); playBtn.textContent=
 audio.addEventListener('timeupdate',()=>{ progress.value = audio.duration ? (audio.currentTime/audio.duration)*100 : 0; currentTimeEl.textContent = fmt(audio.currentTime); syncMediaSessionPosition(); });
 audio.addEventListener('loadedmetadata',()=> durationEl.textContent = fmt(audio.duration));
 audio.addEventListener('ended',()=>{
+  if(androidStream) androidSyncTrack();
   if(!audio.ended || !intendedToPlay) return;
   tabiStopListenClock();
   const track=currentTrack();
@@ -6208,7 +6253,12 @@ audio.addEventListener('error',()=>{
   if(!intendedToPlay || !currentTrack() || !audio.error) return;
   cancelPlayRetry();
   if(androidStream){ const track=currentTrack(); const pos=audio.currentTime; androidCloseStream(); audio.src=track.audio; pendingPlayToken=null; if(pos>0) audio.addEventListener("loadedmetadata",()=>{audio.currentTime=pos;},{once:true}); safePlay(); return; }
-  if(sourceErrorRetries >= 1){ pausePlayback(); return; }
+  if(sourceErrorRetries >= 1){
+    tabiLogAudioFailure(currentTrack(),'Native audio also failed after retry');
+    // Move past an unplayable source instead of stopping the listener's queue.
+    if(queue.length>1){nextTrack(false);}else{pausePlayback();}
+    return;
+  }
   sourceErrorRetries++;
   const failedToken=++playbackLoadToken;
   pendingPlayToken=null;
