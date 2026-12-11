@@ -8,7 +8,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.44-explicit-password-recovery" />
+  <meta name="tabi-build" content="v2.45-album-card-size" />
   <style>
 :root{
   --bg:#08070e;
@@ -8572,6 +8572,22 @@ body:not(.song-page-active):not(.playlist-detail-active) main > #albumsSection{d
 #albumGrid{display:grid!important;visibility:visible!important;opacity:1!important}
 @media(max-width:900px){html .topbar.service-nav .main-nav,html.tu-phone .topbar.service-nav .main-nav{flex-wrap:wrap!important;justify-content:flex-start!important;gap:4px 10px!important}html .topbar.service-nav .main-nav > a[href="#albumsSection"]{display:inline-flex!important;visibility:visible!important}}
 @media(min-width:901px){.topbar.service-nav .main-nav{gap:clamp(8px,1.1vw,18px)!important;flex-wrap:wrap!important}.topbar.service-nav{height:auto!important}}
+</style>
+<style id="v245-album-card-size">
+/* Match the existing Tabi Sessions artwork and horizontal browsing. */
+#albumGrid{display:flex!important;grid-template-columns:none!important;gap:20px!important;overflow-x:auto!important;overflow-y:hidden!important;scroll-snap-type:x proximity;padding:3px 0 18px!important}
+#albumGrid > .public-session-card{flex:0 0 220px!important;width:220px!important;min-width:0;align-self:flex-start;scroll-snap-align:start;border:0;background:transparent;border-radius:0;box-shadow:none;font-family:inherit}
+#albumGrid .public-session-cover{width:100%;height:auto;aspect-ratio:1;border-radius:12px;overflow:hidden}
+#albumGrid .public-session-body{padding:0}
+#albumGrid .public-session-body h3{font-family:Arial,Helvetica,sans-serif;font-size:17px!important;font-weight:700!important;line-height:1.2!important;margin:10px 0 4px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#albumGrid .public-session-meta{font-size:13px!important;color:var(--muted);line-height:1.35}
+#albumGrid > .empty-sessions{flex:0 0 100%;width:100%}
+@media(max-width:760px){
+ #albumGrid{gap:10px!important;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch}
+ #albumGrid > .public-session-card{flex:0 0 44vw!important;width:44vw!important;max-width:175px!important;min-width:145px!important}
+ #albumGrid .public-session-body h3{font-size:14px!important}
+ #albumGrid .public-session-meta{font-size:12px!important}
+}
 </style>
 </body>
 </html>
