@@ -8,7 +8,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.48-live-song-library" />
+  <meta name="tabi-build" content="v2.49-album-scroll" />
   <style>
 :root{
   --bg:#08070e;
@@ -8646,11 +8646,11 @@ body:not(.song-page-active):not(.playlist-detail-active) main > #albumsSection{d
 .album-rail-controls{display:flex;align-items:center;gap:12px}
 #albumPrev,#albumNext{font-size:24px!important;line-height:1;padding:4px 10px;border:1px solid var(--line);border-radius:8px}
 </style>
-<style id="v247-album-grid">
-#albumGrid{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),220px))!important;gap:20px!important;overflow:visible!important;max-height:none!important;scroll-snap-type:none!important;justify-content:start!important}
-#albumGrid > .public-session-card{width:100%!important;max-width:220px!important;min-width:0!important;display:block!important;visibility:visible!important}
+<style id="v249-album-scroll">
 #albumCount{display:inline!important;color:var(--gold);font-size:14px!important}
-@media(max-width:760px){#albumGrid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:12px!important}#albumGrid > .public-session-card{max-width:175px!important}}
+#albumGrid{display:flex!important;flex-flow:row nowrap!important;overflow-x:auto!important;overflow-y:hidden!important;scroll-snap-type:x proximity!important;scrollbar-width:thin;max-width:100%!important;min-width:0!important}
+#albumGrid > .public-session-card{flex:0 0 220px!important;width:220px!important;max-width:220px!important;scroll-snap-align:start!important}
+@media(max-width:760px){#albumGrid{gap:10px!important;scroll-snap-type:x mandatory!important}#albumGrid > .public-session-card{flex:0 0 44vw!important;width:44vw!important;max-width:175px!important;min-width:145px!important}}
 </style>
 </body>
 </html>
