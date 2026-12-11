@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.41-published-albums" />
+  <meta name="tabi-build" content="v2.42-album-navigation" />
   <style>
 :root{
   --bg:#08070e;
@@ -4490,6 +4490,7 @@ html.tu-phone .topbar.service-nav .main-nav .desktop-kaila-link{display:none !im
       </div>
       <nav class="main-nav" aria-label="Main navigation">
         <a href="#home" class="active">Home</a>
+        <a href="#albumsSection">Albums</a>
         <a href="#playlists">Playlists</a>
         <a href="#librarySection">Library</a>
         <a class="nav-merch-link" href="https://kailanewyork.wixstudio.com/kailanewyorkllc/blank-3-5-1" target="_blank" rel="noopener">Merch</a>
@@ -7090,6 +7091,7 @@ function navigateMainSection(href){
   if (!target) return;
 
   leaveSongPageForNavigation();
+  document.getElementById('albumDetailModal')?.classList.add('hidden');
 
   // Always return to the main page layout, not an open playlist detail panel.
   selectedPlaylistId = null;
@@ -7102,7 +7104,7 @@ function navigateMainSection(href){
 
   // Wait for the song-page CSS state to clear, then move to the requested section.
   setTimeout(() => {
-    const headerOffset = 88;
+    const headerOffset = href === '#albumsSection' ? (document.querySelector('.topbar')?.getBoundingClientRect().height || 88) + 12 : 88;
     const top = target.getBoundingClientRect().top + window.pageYOffset - headerOffset;
     window.scrollTo({top:Math.max(0, top), behavior:'auto'});
   }, 40);
@@ -7122,7 +7124,7 @@ function wireMainNavigation(){
     const link = event.target.closest('a[href^="#"]');
     if (!link || !nav.contains(link)) return;
     const href = link.getAttribute('href');
-    if (!['#home','#playlists','#librarySection'].includes(href)) return;
+    if (!['#home','#albumsSection','#playlists','#librarySection'].includes(href)) return;
     event.preventDefault();
     event.stopPropagation();
     navigateMainSection(href);
@@ -8526,5 +8528,11 @@ html body .public-session-card button[aria-label^="Share" i]{display:none!import
  refresh();
 })();
 </script>
+<style id="v242-album-visibility">
+body:not(.song-page-active):not(.playlist-detail-active) main > #albumsSection{display:block!important;visibility:visible!important;opacity:1!important;position:relative;clear:both;scroll-margin-top:100px}
+#albumGrid{display:grid!important;visibility:visible!important;opacity:1!important}
+@media(max-width:900px){html .topbar.service-nav .main-nav,html.tu-phone .topbar.service-nav .main-nav{flex-wrap:wrap!important;justify-content:flex-start!important;gap:4px 10px!important}html .topbar.service-nav .main-nav > a[href="#albumsSection"]{display:inline-flex!important;visibility:visible!important}}
+@media(min-width:901px){.topbar.service-nav .main-nav{gap:clamp(8px,1.1vw,18px)!important;flex-wrap:wrap!important}.topbar.service-nav{height:auto!important}}
+</style>
 </body>
 </html>
