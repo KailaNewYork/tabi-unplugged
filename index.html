@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.39-mobile-continuous-recovery" />
+  <meta name="tabi-build" content="v2.40-mobile-buffer-handoff" />
   <style>
 :root{
   --bg:#08070e;
@@ -5940,6 +5940,18 @@ function androidPlan(st){
   }
   return st.order[st.cursor++];
 }
+function androidRemove(sb,start,end){return new Promise((resolve,reject)=>{
+  const clean=()=>{sb.removeEventListener('updateend',done);sb.removeEventListener('error',fail);sb.removeEventListener('abort',fail);};
+  const done=()=>{clean();resolve();}; const fail=()=>{clean();reject(new Error('Audio buffer removal failed'));};
+  sb.addEventListener('updateend',done);sb.addEventListener('error',fail);sb.addEventListener('abort',fail);
+  try{sb.remove(start,end);}catch(e){clean();reject(e);}
+});}
+async function androidTrim(st){
+  if(androidStream!==st || st.sb.updating || !st.sb.buffered.length)return;
+  const t=nativeTime.get.call(audio), cutoff=Math.max(0,t-20);
+  const first=st.sb.buffered.start(0);
+  if(cutoff>first+10) await androidRemove(st.sb,first,cutoff);
+}
 function androidAppend(sb, bytes){return new Promise((resolve,reject)=>{
   const clean=()=>{sb.removeEventListener('updateend',done);sb.removeEventListener('error',fail);sb.removeEventListener('abort',fail);};
   const done=()=>{clean();resolve();}; const fail=()=>{clean();reject(new Error('Audio buffer failed'));};
@@ -5959,10 +5971,11 @@ function tabiLogAudioFailure(track, reason){
 }
 async function androidFill(st){
   if(androidStream!==st || !st.sb || st.filling || st.finished) return;
+  if(st.pending && nativeTime.get.call(audio)<st.pending.retryAt)return;
   st.filling=true;
   try{
-    while(androidStream===st && !st.finished && st.segments.length-st.position<5){
-      const index=androidPlan(st);
+    while(androidStream===st && !st.finished && st.segments.length-st.position<3){
+      const index=st.pending ? st.pending.index : androidPlan(st);
       if(index===null){
         st.finished=true;
         if(st.ms.readyState==='open' && !st.sb.updating) st.ms.endOfStream();
@@ -5970,9 +5983,9 @@ async function androidFill(st){
       }
       const track=st.queue[index];
       if(!track?.audio) {tabiLogAudioFailure(track,'Missing song audio URL');continue;}
-      let bytes=null, lastError=null;
+      let bytes=st.pending?.bytes||null, lastError=null;
       // A single failed request must never terminate the entire queued stream.
-      for(let attempt=0;attempt<3 && androidStream===st;attempt++){
+      for(let attempt=0;!bytes && attempt<3 && androidStream===st;attempt++){
         try{
           const res=await fetch(track.audio,{signal:st.abort.signal,cache:attempt?'reload':'default'});
           if(!res.ok) throw new Error('Audio HTTP '+res.status);
@@ -5999,7 +6012,18 @@ async function androidFill(st){
       }
       const start=st.segments.length?st.segments[st.segments.length-1].end:0;
       try{
-        await androidAppend(st.sb,bytes);
+        // Evict already heard audio before allocating the next full MP3.
+        // Mobile MSE buffers are much smaller than desktop buffers.
+        try{await androidTrim(st);}catch(e){}
+        if(androidStream!==st)return;
+        try{await androidAppend(st.sb,bytes);}catch(err){
+          if(err?.name!=='QuotaExceededError')throw err;
+          // Keep the exact upcoming song; do not skip it or terminate the stream.
+          st.pending={index,bytes,retryAt:nativeTime.get.call(audio)+2};
+          tabiLogAudioFailure(track,'Mobile buffer full; will retry as playback frees space');
+          break;
+        }
+        st.pending=null;
         if(androidStream!==st)return;
         const end=st.sb.buffered.end(st.sb.buffered.length-1);
         if(!(end>start))throw new Error('Audio segment has no playable duration');
@@ -6061,11 +6085,7 @@ function androidSyncTrack(){
     if(typeof songDuration!=='undefined' && songDuration)songDuration.textContent=fmt(seg.end-seg.start);
     if(!document.hidden){renderTracks();if(songPageActive){renderSongPage(seg.track);updateSongHash(seg.track.id,false);}}
   }
-  // Bound memory by dropping audio well behind the current track.
-  if(st.sb && !st.sb.updating && !st.filling && st.position>1 && st.sb.buffered.length){
-    const cutoff=st.segments[st.position-1].start;
-    if(st.sb.buffered.start(0)<cutoff-.1){try{st.sb.remove(0,cutoff);st.sb.addEventListener('updateend',()=>androidFill(st),{once:true});return;}catch(e){}}
-  }
+
   androidFill(st);
 }
 function androidRefreshMode(){
@@ -6077,6 +6097,34 @@ function androidRefreshMode(){
 if(androidContinuous){
   audio.addEventListener('timeupdate',androidSyncTrack);
   audio.addEventListener('ended',androidSyncTrack);
+  // Recover a small gap between MP3 buffered ranges without changing songs.
+  const recoverMobileHandoff=()=>{
+    const st=androidStream;
+    if(!st || !intendedToPlay || audio.seeking || !st.sb)return;
+    androidSyncTrack();
+    const t=nativeTime.get.call(audio), ranges=audio.buffered;
+    for(let i=0;i<ranges.length;i++){
+      const start=ranges.start(i);
+      if(start>t && start-t<=0.5 && ranges.end(i)>start+0.05){
+        nativeTime.set.call(audio,start+0.01);
+        if(audio.paused)safePlay();
+        return;
+      }
+    }
+    const last=st.segments[st.segments.length-1];
+    if(st.pending && last && t>=last.end-0.10 && !st.filling){
+      const pending=st.pending;
+      currentIndex=pending.index;
+      if(shuffleOn)shufflePosition=shuffleOrder.indexOf(currentIndex);
+      loadTrack(currentTrack(),true);
+      return;
+    }
+    if(!st.filling && !st.finished)androidFill(st);
+    if(audio.paused && !audio.ended)safePlay();
+  };
+  audio.addEventListener('waiting',recoverMobileHandoff);
+  audio.addEventListener('stalled',recoverMobileHandoff);
+  audio.addEventListener('progress',()=>{if(androidStream && audio.readyState<3)recoverMobileHandoff();});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){androidSyncTrack();if(songPageActive&&currentTrack())renderSongPage(currentTrack());}});
 }
 
