@@ -8,7 +8,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.45-album-card-size" />
+  <meta name="tabi-build" content="v2.46-album-rail" />
   <style>
 :root{
   --bg:#08070e;
@@ -4547,8 +4547,8 @@ html.tu-phone .topbar.service-nav .main-nav .desktop-kaila-link{display:none !im
 
 
     <section class="playlist-section" id="albumsSection" aria-label="Albums">
-      <div class="section-head playlist-head"><h3>Albums</h3><button class="text-link" id="refreshAlbums" type="button">Refresh</button></div>
-      <div class="public-sessions-grid" id="albumGrid" aria-live="polite"><p>Loading albums…</p></div>
+      <div class="section-head playlist-head"><h3>Albums <span id="albumCount"></span></h3><div class="album-rail-controls"><button class="text-link" id="albumPrev" type="button" aria-label="Previous albums">‹</button><button class="text-link" id="albumNext" type="button" aria-label="Next albums">›</button><button class="text-link" id="refreshAlbums" type="button">Refresh</button></div></div>
+      <div class="album-rail" id="albumGrid" aria-live="polite"><p>Loading albums…</p></div>
     </section>
     <section class="playlist-section" id="playlists">
       <div class="section-head playlist-head">
@@ -8551,14 +8551,19 @@ html body .public-session-card button[aria-label^="Share" i]{display:none!import
        }
        return {track,name:db?.title||db?.name||db?.song_title||''};
      }
+     const previousScroll=grid.scrollLeft;
      albums=records.map(a=>({...a,resolved:(Array.isArray(a.track_ids)?a.track_ids:[]).map(resolve)}));grid.innerHTML='';
+     document.getElementById('albumCount').textContent=String(albums.length);
      if(mappingFailed){const note=document.createElement('p');note.className='empty-sessions';note.textContent='Song matching is currently unavailable. Refresh to retry.';grid.append(note);}
      if(!albums.length){grid.innerHTML='<div class="empty-sessions">No published albums yet.</div>';return;}
      albums.forEach(a=>{const card=document.createElement('button');card.type='button';card.className='public-session-card';card.innerHTML=`<div class="public-session-cover">${coverMarkup(a.cover_url)}</div><div class="public-session-body"><h3>${escTU(a.title)}</h3><div class="public-session-meta">${a.resolved.length} songs</div></div>`;card.onclick=()=>show(a);grid.append(card);});
-   }catch(e){console.warn('Albums unavailable',e);grid.innerHTML='<div class="empty-sessions">Albums could not load. Select Refresh to try again.</div>';}
+     grid.scrollLeft=previousScroll;
+   }catch(e){document.getElementById('albumCount').textContent='';console.warn('Albums unavailable',e);grid.innerHTML='<div class="empty-sessions">Albums could not load. Select Refresh to try again.</div>';}
    finally{loading=false;}
  }
  document.getElementById('refreshAlbums').onclick=refresh;
+ document.getElementById('albumPrev').onclick=()=>grid.scrollBy({left:-Math.max(220,grid.clientWidth*0.8),behavior:'smooth'});
+ document.getElementById('albumNext').onclick=()=>grid.scrollBy({left:Math.max(220,grid.clientWidth*0.8),behavior:'smooth'});
  document.getElementById('closeAlbumDetail').onclick=close;
  document.getElementById('playAlbumBtn').onclick=()=>start(activeStudioAlbum?.resolved.find(r=>r.track));
  modal.addEventListener('click',e=>{if(e.target===modal)close();});
@@ -8588,6 +8593,13 @@ body:not(.song-page-active):not(.playlist-detail-active) main > #albumsSection{d
  #albumGrid .public-session-body h3{font-size:14px!important}
  #albumGrid .public-session-meta{font-size:12px!important}
 }
+</style>
+<style id="v246-album-rail">
+#albumsSection{min-width:0!important;max-width:100%!important}
+#albumGrid{display:flex!important;flex-flow:row nowrap!important;width:100%!important;max-width:100%!important;min-width:0!important;overflow-x:auto!important;overflow-y:hidden!important;justify-content:flex-start!important;scroll-snap-type:x proximity!important;scrollbar-width:thin;box-sizing:border-box}
+#albumGrid > .public-session-card{flex-shrink:0!important;display:block!important;visibility:visible!important}
+.album-rail-controls{display:flex;align-items:center;gap:12px}
+#albumPrev,#albumNext{font-size:24px!important;line-height:1;padding:4px 10px;border:1px solid var(--line);border-radius:8px}
 </style>
 </body>
 </html>
