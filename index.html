@@ -1,11 +1,14 @@
 <!doctype html>
 <html lang="en">
 <head>
+  <script>/* Capture recovery before app navigation can change the URL. */
+  window.__tuRecoveryURL = location.href;
+  </script>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#090713" />
   <title>Tabi Unplugged</title>
-  <meta name="tabi-build" content="v2.43-listener-password-recovery" />
+  <meta name="tabi-build" content="v2.44-explicit-password-recovery" />
   <style>
 :root{
   --bg:#08070e;
@@ -8379,11 +8382,11 @@ openPlaylist = function(id){
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script>(()=>{
 const $=id=>document.getElementById(id), status=$('tuAccountStatus'), modal=$('tuAccountModal'), button=$('tuAccountButton');
 const recoveryRedirect='https://tabiunplugged.com/?reset=listener';
-const initialURL=new URL(location.href), initialHash=new URLSearchParams(initialURL.hash.slice(1));
+const initialURL=new URL(window.__tuRecoveryURL||location.href), initialHash=new URLSearchParams(initialURL.hash.slice(1)); delete window.__tuRecoveryURL;
 let recoveryPending=initialURL.searchParams.get('reset')==='listener'||initialHash.get('type')==='recovery';
 const recoveryError=initialHash.get('error_description')||initialURL.searchParams.get('error_description');
 let client, user=null, ready=false, busy=false, baseline=new Map(), pending=new Map(), recovering=false, verifyingEmail='', verificationBusy=false;
-function clearRecoveryURL(){const u=new URL(location.href);u.searchParams.delete('reset');u.searchParams.delete('error');u.searchParams.delete('error_code');u.searchParams.delete('error_description');u.hash='';history.replaceState(history.state,'',u.pathname+u.search);}
+function clearRecoveryURL(){const u=new URL(location.href);u.searchParams.delete('reset');u.searchParams.delete('code');u.searchParams.delete('error');u.searchParams.delete('error_code');u.searchParams.delete('error_description');u.hash='';history.replaceState(history.state,'',u.pathname+u.search);}
 function openRecovery(){recoveryPending=false;recovering=true;controls();$('tuAccountTitle').textContent='Reset Your Password';modal.classList.remove('hidden');say('Enter and confirm your new password.');}
 
 const say=s=>{status.textContent=s; $('tuSyncStatus').textContent=/failed|could not|unavailable|backup failed/i.test(s)?s:'';};
@@ -8433,9 +8436,37 @@ $('tuRetry').onclick=async()=>{await sync();await pull();};
 $('tuSignout').onclick=async()=>{if(busy){say('Sync in progress. Try again shortly.');return;}await sync();if(pending.size){say('Retry sync before signing out to preserve edits.');return;}const d=await action(()=>client.auth.signOut({scope:'local'}));if(!d && user){/* signOut returns no data on success; auth event handles cleanup */}};
 function leave(){user=null;ready=false;pending.clear();baseline.clear();playlists=guest();repaint();controls();say('Signed out. Device playlists are still available.');}
 if(!window.supabase){say('Account service unavailable. Refresh to retry.');return;}
-client=window.supabase.createClient(TABI_SUPABASE_URL,TABI_SUPABASE_PUBLISHABLE_KEY,{auth:{storageKey:'tabi-listener-auth-v1',persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
-if(recoveryPending){modal.classList.remove('hidden');$('tuGuestFields').hidden=true;$('tuAccountTitle').textContent='Reset Your Password';say('Verifying your reset link…');}
-client.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'&&session?.user){recovering=true;recoveryPending=false;setTimeout(openRecovery,0);return;}setTimeout(()=>{if(event==='SIGNED_OUT'){if(user)leave();}else if(event==='INITIAL_SESSION'&&recoveryPending&&!recovering){recoveryPending=false;clearRecoveryURL();controls();signupUI(false);modal.classList.remove('hidden');say(recoveryError?'Reset link expired or invalid. Request a fresh link.':'Reset link could not be verified. Request a fresh link.');}else if(session?.user&&!recovering&&!recoveryPending&&['INITIAL_SESSION','SIGNED_IN'].includes(event))enter(session.user);},0);});
+const explicitRecovery=recoveryPending;
+client=window.supabase.createClient(TABI_SUPABASE_URL,TABI_SUPABASE_PUBLISHABLE_KEY,{auth:{storageKey:'tabi-listener-auth-v1',persistSession:true,autoRefreshToken:true,detectSessionInUrl:!explicitRecovery}});
+if(explicitRecovery){
+  modal.classList.remove('hidden');$('tuGuestFields').hidden=true;$('tuMemberFields').hidden=true;
+  $('tuAccountTitle').textContent='Reset Your Password';say('Verifying your reset link…');
+}
+client.auth.onAuthStateChange((event,session)=>{
+  if(explicitRecovery&&(recoveryPending||recovering))return;
+  if(event==='PASSWORD_RECOVERY'&&session?.user){recovering=true;recoveryPending=false;setTimeout(openRecovery,0);return;}
+  setTimeout(()=>{if(recoveryPending||recovering)return;if(event==='SIGNED_OUT'){if(user)leave();}else if(session?.user&&['INITIAL_SESSION','SIGNED_IN'].includes(event))enter(session.user);},0);
+});
+if(explicitRecovery){
+  (async()=>{
+    try{
+      if(recoveryError)throw new Error('Reset link expired or invalid.');
+      const access_token=initialHash.get('access_token'), refresh_token=initialHash.get('refresh_token');
+      const code=initialURL.searchParams.get('code');
+      let result;
+      if(initialHash.get('type')==='recovery'&&access_token&&refresh_token){
+        result=await client.auth.setSession({access_token,refresh_token});
+      }else if(code){result=await client.auth.exchangeCodeForSession(code);}
+      else{throw new Error('No recovery credentials were received.');}
+      if(result.error||!result.data?.session?.user)throw result.error||new Error('Recovery session unavailable.');
+      clearRecoveryURL();openRecovery();
+    }catch(e){
+      recoveryPending=false;recovering=false;clearRecoveryURL();controls();signupUI(false);
+      $('tuAccountTitle').textContent='My Account';modal.classList.remove('hidden');
+      say('Reset link could not be verified. Request a fresh password reset email.');
+    }
+  })();
+}
 window.addEventListener('focus',async()=>{if(ready){await sync();await pull();}});window.addEventListener('online',async()=>{await sync();await pull();});
 })();
 </script>
